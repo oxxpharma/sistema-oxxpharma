@@ -13,7 +13,8 @@ import {
   MessageCircle,
   FileSignature,
   ShieldCheck,
-  Copy
+  Copy,
+  Clock
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -66,6 +67,10 @@ export default function AdminSettings() {
         d4sign_environment: settings.d4sign_environment || 'production',
         d4sign_oxx_signer_name: settings.d4sign_oxx_signer_name || 'Oxx Pharma Magistral Ltda',
         d4sign_oxx_signer_email: settings.d4sign_oxx_signer_email || 'convenio@oxxpharma.com',
+        // Baixa automática de pedidos pendentes
+        pending_order_auto_writeoff_enabled: !!settings.pending_order_auto_writeoff_enabled,
+        pending_order_auto_writeoff_value: Math.max(1, parseInt(settings.pending_order_auto_writeoff_value, 10) || 72),
+        pending_order_auto_writeoff_unit: settings.pending_order_auto_writeoff_unit === 'days' ? 'days' : 'hours',
       };
       const updated = await api.put('/api/admin/settings', payload);
       setSettings(updated);
@@ -181,6 +186,68 @@ export default function AdminSettings() {
         <div className="grid md:grid-cols-2 gap-3">
           <Input label="Valor mínimo de saque (R$)" type="number" step="0.01" value={settings.withdrawal_min_amount} onChange={e => setSettings({ ...settings, withdrawal_min_amount: e.target.value })} />
           <Input label="Dias para liberação após pagamento" type="number" value={settings.withdrawal_release_days} onChange={e => setSettings({ ...settings, withdrawal_release_days: e.target.value })} hint="Tempo de quarentena antes da cashback liberar para saque" />
+        </div>
+      </div>
+
+      {/* Baixa automática de pedidos com pagamento pendente */}
+      <div className="bg-white rounded-xl border border-border p-6 mt-6" data-testid="pending-writeoff-settings">
+        <h2 className="font-heading font-black text-lg flex items-center gap-2 mb-1">
+          <Clock className="w-5 h-5 text-amber-600" /> Baixa automática de pedidos pendentes
+        </h2>
+        <p className="text-xs text-txt-secondary mb-4">
+          Pedidos que permanecerem com pagamento pendente por mais tempo que o configurado abaixo receberão baixa automaticamente, saindo da lista principal de pedidos para a aba <strong>Pedidos Baixados</strong> (com estorno automático de estoque, cashback, voucher e cupom).
+        </p>
+        <label className="flex items-center gap-2 text-sm mb-4 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={!!settings.pending_order_auto_writeoff_enabled}
+            onChange={e => setSettings({ ...settings, pending_order_auto_writeoff_enabled: e.target.checked })}
+            data-testid="pending-writeoff-enabled"
+          />
+          <span className="font-semibold">Ativar baixa automática de pedidos pendentes</span>
+          <span className="text-xs text-txt-secondary">(verificação executada automaticamente a cada 15 minutos)</span>
+        </label>
+        <div className="grid md:grid-cols-2 gap-3 max-w-xl">
+          <Input
+            label="Tempo máximo em pagamento pendente"
+            type="number"
+            min="1"
+            step="1"
+            value={settings.pending_order_auto_writeoff_value ?? 72}
+            onChange={e => setSettings({ ...settings, pending_order_auto_writeoff_value: e.target.value })}
+            data-testid="pending-writeoff-value"
+          />
+          <div>
+            <label className="text-sm font-bold text-txt-secondary block mb-1">Unidade de tempo</label>
+            <select
+              value={settings.pending_order_auto_writeoff_unit || 'hours'}
+              onChange={e => setSettings({ ...settings, pending_order_auto_writeoff_unit: e.target.value })}
+              className="w-full h-10 px-3 border border-border rounded-lg text-sm bg-white"
+              data-testid="pending-writeoff-unit"
+            >
+              <option value="hours">Horas</option>
+              <option value="days">Dias</option>
+            </select>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-1.5 mt-3">
+          {[
+            { label: '24 horas', v: 24, u: 'hours' },
+            { label: '48 horas', v: 48, u: 'hours' },
+            { label: '3 dias', v: 3, u: 'days' },
+            { label: '7 dias', v: 7, u: 'days' },
+            { label: '15 dias', v: 15, u: 'days' },
+            { label: '30 dias', v: 30, u: 'days' },
+          ].map(p => (
+            <button
+              key={p.label}
+              type="button"
+              onClick={() => setSettings({ ...settings, pending_order_auto_writeoff_value: p.v, pending_order_auto_writeoff_unit: p.u })}
+              className="text-xs px-2.5 py-1 rounded-lg border border-border bg-bg-secondary hover:bg-amber-50 hover:border-amber-300 text-txt-primary font-medium transition"
+            >
+              {p.label}
+            </button>
+          ))}
         </div>
       </div>
 

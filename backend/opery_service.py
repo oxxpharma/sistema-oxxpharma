@@ -520,22 +520,82 @@ def _extract_zip_code(order: Dict[str, Any], address: Dict[str, Any], user: Opti
 def _build_outbound_payload(order: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Constroi o payload no formato que a Opery ira consumir para emissao de NF-e.
 
-    Documentado em /app/memory/OPERY_INTEGRATION_SPEC.md
+    Documentado em /app/memory/OPERY_INTEGRATION_SPEC.md (e backend/opery_docs.md).
+    Inclui TODOS os descontos aplicados no pedido (cashback ate 30%, cupom, regras
+    de desconto automaticas, voucher e bonus de garantia) tanto no bloco `totals`
+    quanto rateados proporcionalmente em cada item (`discount` / `net_total`),
+    mantendo a invariante fiscal SEFAZ: subtotal - discount + shipping == total.
     """
     user = user or {}
     address = order.get("shipping_address") or {}
+
+    raw_items = order.get("items") or []
     items = []
-    for it in order.get("items", []):
+    items_gross_sum = 0.0
+    for it in raw_items:
+        qty = int(it.get("quantity") or it.get("qty") or 1)
+        unit_price = round(float(it.get("price") or it.get("unit_price") or 0), 2)
+        raw_line = it.get("subtotal") if it.get("subtotal") is not None else it.get("total")
+        line_total = round(float(raw_line) if raw_line is not None else (unit_price * qty), 2)
+        items_gross_sum = round(items_gross_sum + line_total, 2)
         items.append({
             "sku": it.get("sku") or it.get("product_id"),
             "product_id": it.get("product_id"),
             "name": it.get("name") or it.get("product_name"),
-            "quantity": it.get("quantity") or it.get("qty") or 1,
-            "unit_price": round(float(it.get("price") or it.get("unit_price") or 0), 2),
-            "total": round(float(it.get("subtotal") or it.get("total") or 0), 2),
+            "quantity": qty,
+            "unit_price": unit_price,
+            "total": line_total,
+            "discount": 0.0,
+            "net_total": line_total,
             "ncm": it.get("ncm"),
             "cfop": it.get("cfop"),
         })
+
+    subtotal = round(float(order.get("subtotal") if order.get("subtotal") is not None else items_gross_sum), 2)
+    shipping = round(float(order.get("shipping_cost") or 0), 2)
+    net_total = round(float(order.get("total") if order.get("total") is not None else max(0.0, subtotal + shipping)), 2)
+
+    # Consolida TODOS os descontos do pedido (o campo antigo order.get("discount") nunca era preenchido)
+    base_discount = round(
+        float(order.get("discount_amount") if order.get("discount_amount") is not None else (order.get("discount") or 0)),
+        2,
+    )
+    cashback_discount = round(float(order.get("cashback_discount") or 0), 2)
+    voucher_discount = round(float(order.get("voucher_used") or 0), 2)
+    warranty_bonus_discount = round(float(order.get("warranty_bonus_amount") or 0), 2)
+    coupon_discount = round(
+        float(order.get("coupon_discount") if order.get("coupon_discount") is not None else (base_discount if order.get("coupon_code") else 0)),
+        2,
+    )
+    automatic_discount = round(float(order.get("automatic_discount") or 0), 2)
+
+    summed_discount = round(base_discount + cashback_discount + voucher_discount + warranty_bonus_discount, 2)
+    implied_discount = round(max(0.0, subtotal + shipping - net_total), 2)
+
+    if summed_discount > 0:
+        total_discount = summed_discount
+        # Garante invariante fiscal exata (evita divergencia de centavos na NF-e)
+        if abs((subtotal + shipping - total_discount) - net_total) > 0.02 and implied_discount > 0:
+            total_discount = implied_discount
+    elif implied_discount > 0:
+        total_discount = implied_discount
+    else:
+        total_discount = 0.0
+
+    # Rateia o desconto proporcionalmente nos itens (SEFAZ vDesc por item),
+    # com ajuste de centavos no ultimo item para soma exata.
+    if total_discount > 0 and items and items_gross_sum > 0:
+        item_discount_pool = round(min(total_discount, items_gross_sum), 2)
+        allocated = 0.0
+        for idx, item in enumerate(items):
+            if idx == len(items) - 1:
+                item_disc = round(max(0.0, min(item["total"], item_discount_pool - allocated)), 2)
+            else:
+                share = (item["total"] / items_gross_sum) * item_discount_pool
+                item_disc = round(max(0.0, min(item["total"], share)), 2)
+                allocated = round(allocated + item_disc, 2)
+            item["discount"] = item_disc
+            item["net_total"] = round(max(0.0, item["total"] - item_disc), 2)
 
     raw_cpf = user.get("cpf") or user.get("cpf_digits") or order.get("customer_cpf") or order.get("customer_cpf_digits")
     raw_cnpj = user.get("cnpj") or user.get("cnpj_digits") or order.get("customer_cnpj") or order.get("cnpj")
@@ -580,10 +640,15 @@ def _build_outbound_payload(order: Dict[str, Any], user: Optional[Dict[str, Any]
         },
         "items": items,
         "totals": {
-            "subtotal": round(float(order.get("subtotal") or 0), 2),
-            "discount": round(float(order.get("discount") or 0), 2),
-            "shipping": round(float(order.get("shipping_cost") or 0), 2),
-            "total": round(float(order.get("total") or 0), 2),
+            "subtotal": subtotal,
+            "discount": total_discount,
+            "cashback_discount": cashback_discount,
+            "coupon_discount": coupon_discount,
+            "automatic_discount": automatic_discount,
+            "voucher_discount": voucher_discount,
+            "warranty_bonus_discount": warranty_bonus_discount,
+            "shipping": shipping,
+            "total": net_total,
         },
         "shipping_method": order.get("shipping_method"),
         "tracking_code": order.get("tracking_code"),
@@ -928,7 +993,15 @@ async def retry_failed_dispatches(db, limit: int = 20) -> Dict[str, Any]:
     success = 0
     failed = 0
     async for log in cursor:
-        result = await _do_dispatch(db, log["order_id"], outbound_url, outbound_token, log["payload"])
+        payload = log["payload"]
+        try:
+            fresh_order = await db.orders.find_one({"order_id": log["order_id"]}, {"_id": 0})
+            if fresh_order:
+                u = await db.users.find_one({"user_id": fresh_order.get("user_id")}, {"_id": 0, "password_hash": 0}) if fresh_order.get("user_id") else None
+                payload = _build_outbound_payload(fresh_order, u)
+        except Exception as e:
+            logger.warning(f"opery.retry_failed_dispatches: fallback payload antigo para {log['order_id']}: {e}")
+        result = await _do_dispatch(db, log["order_id"], outbound_url, outbound_token, payload)
         if result.get("status") == "success":
             success += 1
         else:

@@ -204,9 +204,19 @@ X-OxxPharma-Source: oxxpharma-app
   },
   "items": [
     { "sku": "MED-DIP-500", "product_id": "prod_abc", "name": "Dipirona 500mg 20 comp",
-      "quantity": 2, "unit_price": 15.90, "total": 31.80, "ncm": null, "cfop": null }
+      "quantity": 2, "unit_price": 15.90, "total": 31.80, "discount": 3.18, "net_total": 28.62, "ncm": null, "cfop": null }
   ],
-  "totals": { "subtotal": 31.80, "discount": 0, "shipping": 12.50, "total": 44.30 },
+  "totals": {
+    "subtotal": 31.80,
+    "discount": 3.18,
+    "cashback_discount": 3.18,
+    "coupon_discount": 0,
+    "automatic_discount": 0,
+    "voucher_discount": 0,
+    "warranty_bonus_discount": 0,
+    "shipping": 12.50,
+    "total": 41.12
+  },
   "shipping_method": "PAC",
   "tracking_code": null,
   "notes": null

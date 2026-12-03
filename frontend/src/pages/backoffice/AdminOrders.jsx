@@ -4,7 +4,7 @@ import { formatCurrency, formatDateTime } from '../../lib/utils';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Badge } from '../../components/ui/Badge';
-import { Search, Eye, Loader2, X, Trash2, AlertTriangle, FileEdit, Save, Wand2, Mail, Store, FileText, Download, Upload, Paperclip, ShieldCheck, Sparkles, Package } from 'lucide-react';
+import { Search, Eye, Loader2, X, Trash2, AlertTriangle, FileEdit, Save, Wand2, Mail, Store, FileText, Download, Upload, Paperclip, ShieldCheck, Sparkles, Package, Archive, Clock, RotateCcw, Play, Settings, ShoppingBag } from 'lucide-react';
 import { toast } from 'sonner';
 import Pagination from '../../components/admin/Pagination';
 import PayrollAcceptanceModal from '../../components/convenio/PayrollAcceptanceModal';
@@ -27,6 +27,7 @@ const STATUS_LABELS = {
   available_for_pickup: { label: 'Retirada', variant: 'info' },
   delivered: { label: 'Entregue', variant: 'success' },
   cancelled: { label: 'Cancelado', variant: 'error' },
+  written_off: { label: 'Baixado', variant: 'error' },
 };
 
 const PAGE_LIMIT = 20;
@@ -62,6 +63,7 @@ const formatPhone = (val) => {
 };
 
 export default function AdminOrders() {
+  const [activeTab, setActiveTab] = useState('active'); // 'active' | 'written_off'
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('');
@@ -75,12 +77,27 @@ export default function AdminOrders() {
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [total, setTotal] = useState(0);
+  const [activeTotal, setActiveTotal] = useState(0);
+  const [writtenOffTotal, setWrittenOffTotal] = useState(0);
   const [backfilling, setBackfilling] = useState(false);
   const [backfillResult, setBackfillResult] = useState(null);
   const [trackingModal, setTrackingModal] = useState(null);
   const [trackingCode, setTrackingCode] = useState('');
   const [nfOrder, setNfOrder] = useState(null); // Iter 55 — modal de upload de NF
   const [acceptanceModal, setAcceptanceModal] = useState(null);
+  // Baixa automatica / manual de pedidos pendentes
+  const [writeoffConfig, setWriteoffConfig] = useState(null);
+  const [showWriteoffModal, setShowWriteoffModal] = useState(false);
+  const [runningWriteoff, setRunningWriteoff] = useState(false);
+
+  const loadWriteoffConfig = async () => {
+    try {
+      const cfg = await api.get('/api/admin/orders/auto-writeoff-config');
+      setWriteoffConfig(cfg);
+    } catch { /* silencioso */ }
+  };
+
+  useEffect(() => { loadWriteoffConfig(); }, []);
 
   const runBackfill = async () => {
     if (!window.confirm('Tentar preencher CPF e CEP de TODOS os pedidos com dados faltantes a partir do cadastro do cliente, endereços salvos e pedidos anteriores?\n\nIsso pode levar alguns segundos.')) return;
@@ -94,26 +111,77 @@ export default function AdminOrders() {
     finally { setBackfilling(false); }
   };
 
-  const load = async (targetPage = page) => {
+  const load = async (targetPage = page, tabOverride = activeTab) => {
     setLoading(true);
     try {
       const q = new URLSearchParams();
-      if (status) q.set('status', status);
+      if (tabOverride === 'written_off') {
+        q.set('written_off', 'true');
+      } else {
+        q.set('written_off', 'false');
+        if (status) q.set('status', status);
+        if (missingOnly) q.set('missing_data', 'true');
+        if (pickupOnly) q.set('pickup', 'true');
+        if (missingNfOnly) q.set('missing_nf', 'true');
+        if (networkFilter) q.set('network_type', networkFilter);
+      }
       if (search) q.set('search', search);
-      if (missingOnly) q.set('missing_data', 'true');
-      if (pickupOnly) q.set('pickup', 'true');
-      if (missingNfOnly) q.set('missing_nf', 'true');
-      if (networkFilter) q.set('network_type', networkFilter);
       q.set('page', String(targetPage));
       q.set('limit', String(PAGE_LIMIT));
       const d = await api.get(`/api/admin/orders?${q}`);
       setOrders(d.orders || []);
       setPages(d.pages || 1);
       setTotal(d.total || 0);
+      if (typeof d.active_total === 'number') setActiveTotal(d.active_total);
+      if (typeof d.written_off_total === 'number') setWrittenOffTotal(d.written_off_total);
       setPage(d.page || targetPage);
     } finally { setLoading(false); }
   };
-  useEffect(() => { load(1); /* eslint-disable-next-line */ }, [status, missingOnly, pickupOnly, missingNfOnly, networkFilter]);
+  useEffect(() => { load(1, activeTab); /* eslint-disable-next-line */ }, [activeTab, status, missingOnly, pickupOnly, missingNfOnly, networkFilter]);
+
+  const writeOffOrder = async (o) => {
+    const confirmMsg =
+      `Dar baixa no pedido #${o.order_id.slice(-8).toUpperCase()} (${o.customer_name})?\n\n` +
+      `O pedido sairá da lista principal e será movido para a tabela "Pedidos Baixados".\n` +
+      `Estoque, cashback, voucher e cupom eventualmente reservados serão estornados automaticamente.`;
+    if (!window.confirm(confirmMsg)) return;
+    try {
+      await api.post(`/api/admin/orders/${o.order_id}/write-off`, { reason: 'Baixa manual pelo administrador' });
+      toast.success(`Pedido #${o.order_id.slice(-8).toUpperCase()} movido para Pedidos Baixados.`);
+      if (selected?.order_id === o.order_id) setSelected(null);
+      await Promise.all([load(page, activeTab), loadWriteoffConfig()]);
+    } catch (err) { toast.error(err.message || 'Erro ao dar baixa no pedido'); }
+  };
+
+  const restoreWrittenOffOrder = async (o) => {
+    if (!window.confirm(`Restaurar o pedido #${o.order_id.slice(-8).toUpperCase()} de volta para a lista principal (como pendente)?`)) return;
+    try {
+      await api.post(`/api/admin/orders/${o.order_id}/restore-writeoff`);
+      toast.success(`Pedido #${o.order_id.slice(-8).toUpperCase()} restaurado para a lista de pedidos.`);
+      if (selected?.order_id === o.order_id) setSelected(null);
+      await Promise.all([load(page, activeTab), loadWriteoffConfig()]);
+    } catch (err) { toast.error(err.message || 'Erro ao restaurar pedido'); }
+  };
+
+  const runBatchWriteoff = async () => {
+    const lbl = writeoffConfig?.label || '72 horas';
+    const elig = writeoffConfig?.eligible_now_count ?? 0;
+    const msg =
+      `Executar baixa em lote agora para todos os pedidos com pagamento pendente há mais de ${lbl}?\n\n` +
+      `Pedidos elegíveis no momento: ${elig}.\n` +
+      `Eles serão movidos para a tabela "Pedidos Baixados" com estorno automático de estoque, cashback, voucher e cupom.`;
+    if (!window.confirm(msg)) return;
+    setRunningWriteoff(true);
+    try {
+      const res = await api.post('/api/admin/orders/auto-writeoff/run', {});
+      toast.success(`Baixa concluída: ${res.written_off_count || 0} pedido(s) baixado(s).`);
+      await Promise.all([load(1, activeTab), loadWriteoffConfig()]);
+    } catch (err) {
+      toast.error(err.message || 'Erro ao executar baixa em lote');
+    } finally {
+      setRunningWriteoff(false);
+    }
+  };
 
   const updateStatus = async (orderId, newStatus) => {
     // Se o novo status é "shipped", abre modal para adicionar tracking code
@@ -200,11 +268,76 @@ export default function AdminOrders() {
 
   return (
     <div data-testid="admin-orders">
-      <div className="flex items-center justify-between mb-6 gap-3 flex-wrap">
+      <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
         <h1 className="font-heading font-black text-3xl text-txt-primary">Pedidos</h1>
-        <Button onClick={runBackfill} loading={backfilling} variant="outline" className="border-rose-300 text-rose-700 hover:bg-rose-50" data-testid="backfill-missing-btn">
-          <Wand2 className="w-4 h-4" /> Preencher CPF/CEP automaticamente
-        </Button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            onClick={() => setShowWriteoffModal(true)}
+            variant="outline"
+            className="border-amber-300 text-amber-800 hover:bg-amber-50 flex items-center gap-2"
+            data-testid="config-writeoff-btn"
+          >
+            <Clock className="w-4 h-4 text-amber-600" />
+            <span>Baixa Automática</span>
+            <span className={`w-2 h-2 rounded-full ${writeoffConfig?.enabled ? 'bg-emerald-500' : 'bg-slate-300'}`} title={writeoffConfig?.enabled ? 'Ativa' : 'Inativa'} />
+            {writeoffConfig?.eligible_now_count > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-600 text-white">
+                {writeoffConfig.eligible_now_count}
+              </span>
+            )}
+          </Button>
+          {writeoffConfig?.eligible_now_count > 0 && (
+            <Button
+              onClick={runBatchWriteoff}
+              loading={runningWriteoff}
+              className="bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center gap-1.5"
+              data-testid="run-batch-writeoff-btn"
+              title={`Dar baixa imediata em ${writeoffConfig.eligible_now_count} pedido(s) pendente(s) há mais de ${writeoffConfig.label}`}
+            >
+              <Archive className="w-4 h-4" />
+              Dar baixa ({writeoffConfig.eligible_now_count})
+            </Button>
+          )}
+          <Button onClick={runBackfill} loading={backfilling} variant="outline" className="border-rose-300 text-rose-700 hover:bg-rose-50" data-testid="backfill-missing-btn">
+            <Wand2 className="w-4 h-4" /> Preencher CPF/CEP automaticamente
+          </Button>
+        </div>
+      </div>
+
+      {/* Abas: Pedidos Ativos vs Pedidos Baixados */}
+      <div className="flex items-center gap-2 mb-4 border-b border-border" data-testid="orders-tabs">
+        <button
+          type="button"
+          onClick={() => setActiveTab('active')}
+          className={`px-4 py-2.5 text-sm font-bold border-b-2 transition flex items-center gap-2 -mb-px ${
+            activeTab === 'active'
+              ? 'border-brand-main text-brand-main'
+              : 'border-transparent text-txt-secondary hover:text-txt-primary'
+          }`}
+          data-testid="tab-active-orders"
+        >
+          <ShoppingBag className="w-4 h-4" />
+          Pedidos
+          <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'active' ? 'bg-brand-light text-brand-main' : 'bg-bg-secondary text-txt-secondary'}`}>
+            {activeTotal}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('written_off')}
+          className={`px-4 py-2.5 text-sm font-bold border-b-2 transition flex items-center gap-2 -mb-px ${
+            activeTab === 'written_off'
+              ? 'border-amber-600 text-amber-700'
+              : 'border-transparent text-txt-secondary hover:text-txt-primary'
+          }`}
+          data-testid="tab-written-off-orders"
+        >
+          <Archive className="w-4 h-4" />
+          Pedidos Baixados
+          <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${activeTab === 'written_off' ? 'bg-amber-100 text-amber-800' : 'bg-bg-secondary text-txt-secondary'}`}>
+            {writtenOffTotal}
+          </span>
+        </button>
       </div>
 
       {backfillResult && (
@@ -222,7 +355,7 @@ export default function AdminOrders() {
         </div>
       )}
 
-      <div className="bg-white rounded-xl border border-border p-4 mb-4 flex gap-3 flex-wrap">
+      <div className="bg-white rounded-xl border border-border p-4 mb-4 flex gap-3 flex-wrap items-center">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
@@ -230,39 +363,139 @@ export default function AdminOrders() {
             placeholder="Buscar por ID, cliente ou email..."
             value={search}
             onChange={e => setSearch(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && load(1)}
+            onKeyDown={e => e.key === 'Enter' && load(1, activeTab)}
             className="w-full h-10 pl-10 pr-4 bg-bg-secondary border border-border rounded-lg text-sm"
           />
         </div>
-        <select value={status} onChange={e => setStatus(e.target.value)} className="h-10 px-3 bg-bg-secondary border border-border rounded-lg text-sm" data-testid="status-filter">
-          {STATUSES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-        </select>
-        <select value={networkFilter} onChange={e => setNetworkFilter(e.target.value)} className="h-10 px-3 bg-bg-secondary border border-border rounded-lg text-sm font-medium" data-testid="network-type-filter">
-          <option value="">Todos os tipos (Clientes e Redes)</option>
-          <option value="customer">👤 Cliente Final (Consumidor)</option>
-          <option value="distributor">🏢 Todos os Distribuidores (Redes)</option>
-          <option value="network_1">💼 Rede 1 (Equipe Corporativa)</option>
-          <option value="network_2">👔 Rede 2 (Equipe Propagandista)</option>
-        </select>
-        <label className={`h-10 px-3 inline-flex items-center gap-2 rounded-lg text-sm cursor-pointer border ${missingOnly ? 'bg-rose-50 border-rose-300 text-rose-700' : 'bg-bg-secondary border-border'}`} data-testid="missing-data-filter">
-          <input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} />
-          <AlertTriangle className="w-4 h-4" />
-          Dados incompletos
-        </label>
-        <label className={`h-10 px-3 inline-flex items-center gap-2 rounded-lg text-sm cursor-pointer border ${pickupOnly ? 'bg-orange-50 border-orange-300 text-orange-700' : 'bg-bg-secondary border-border'}`} data-testid="pickup-filter">
-          <input type="checkbox" checked={pickupOnly} onChange={(e) => setPickupOnly(e.target.checked)} />
-          <Store className="w-4 h-4" />
-          Retirada no local
-        </label>
-        <label className={`h-10 px-3 inline-flex items-center gap-2 rounded-lg text-sm cursor-pointer border ${missingNfOnly ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-medium' : 'bg-bg-secondary border-border'}`} data-testid="missing-nf-filter">
-          <input type="checkbox" checked={missingNfOnly} onChange={(e) => setMissingNfOnly(e.target.checked)} />
-          <Paperclip className="w-4 h-4 text-indigo-600" />
-          Sem Nota Fiscal
-        </label>
-        <Button variant="outline" onClick={() => load(1)}>Buscar</Button>
+        {activeTab === 'active' && (
+          <>
+            <select value={status} onChange={e => setStatus(e.target.value)} className="h-10 px-3 bg-bg-secondary border border-border rounded-lg text-sm" data-testid="status-filter">
+              {STATUSES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+            </select>
+            <select value={networkFilter} onChange={e => setNetworkFilter(e.target.value)} className="h-10 px-3 bg-bg-secondary border border-border rounded-lg text-sm font-medium" data-testid="network-type-filter">
+              <option value="">Todos os tipos (Clientes e Redes)</option>
+              <option value="customer">👤 Cliente Final (Consumidor)</option>
+              <option value="distributor">🏢 Todos os Distribuidores (Redes)</option>
+              <option value="network_1">💼 Rede 1 (Equipe Corporativa)</option>
+              <option value="network_2">👔 Rede 2 (Equipe Propagandista)</option>
+            </select>
+            <label className={`h-10 px-3 inline-flex items-center gap-2 rounded-lg text-sm cursor-pointer border ${missingOnly ? 'bg-rose-50 border-rose-300 text-rose-700' : 'bg-bg-secondary border-border'}`} data-testid="missing-data-filter">
+              <input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} />
+              <AlertTriangle className="w-4 h-4" />
+              Dados incompletos
+            </label>
+            <label className={`h-10 px-3 inline-flex items-center gap-2 rounded-lg text-sm cursor-pointer border ${pickupOnly ? 'bg-orange-50 border-orange-300 text-orange-700' : 'bg-bg-secondary border-border'}`} data-testid="pickup-filter">
+              <input type="checkbox" checked={pickupOnly} onChange={(e) => setPickupOnly(e.target.checked)} />
+              <Store className="w-4 h-4" />
+              Retirada no local
+            </label>
+            <label className={`h-10 px-3 inline-flex items-center gap-2 rounded-lg text-sm cursor-pointer border ${missingNfOnly ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-medium' : 'bg-bg-secondary border-border'}`} data-testid="missing-nf-filter">
+              <input type="checkbox" checked={missingNfOnly} onChange={(e) => setMissingNfOnly(e.target.checked)} />
+              <Paperclip className="w-4 h-4 text-indigo-600" />
+              Sem Nota Fiscal
+            </label>
+          </>
+        )}
+        <Button variant="outline" onClick={() => load(1, activeTab)}>Buscar</Button>
       </div>
 
-      {loading ? <div className="p-10 text-center"><Loader2 className="w-8 h-8 animate-spin inline text-brand-main" /></div> : (
+      {loading ? <div className="p-10 text-center"><Loader2 className="w-8 h-8 animate-spin inline text-brand-main" /></div> : activeTab === 'written_off' ? (
+        /* TABELA SEPARADA EXCLUSIVA PARA PEDIDOS BAIXADOS */
+        <div className="bg-white rounded-xl border border-amber-200 overflow-hidden" data-testid="written-off-orders-table">
+          <div className="bg-amber-50/70 border-b border-amber-200 px-4 py-3 flex items-center justify-between flex-wrap gap-2">
+            <div className="text-xs text-amber-950 flex items-center gap-2">
+              <Archive className="w-4 h-4 text-amber-700" />
+              <span>
+                <strong>Pedidos Baixados</strong> — pedidos com pagamento pendente expirado ou baixados manualmente (removidos da lista principal).
+                {writeoffConfig && (
+                  <span className="ml-2 text-amber-800">
+                    · Regra automática: <strong>{writeoffConfig.enabled ? `Ativa (${writeoffConfig.label})` : 'Desativada'}</strong>
+                  </span>
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowWriteoffModal(true)}
+              className="text-xs font-bold text-amber-800 hover:underline flex items-center gap-1"
+            >
+              <Settings className="w-3.5 h-3.5" /> Configurar tempo
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-bg-secondary text-xs uppercase text-txt-secondary">
+                <tr>
+                  <th className="text-left p-3">Pedido</th>
+                  <th className="text-left p-3">Cliente</th>
+                  <th className="text-left p-3">Criado em</th>
+                  <th className="text-left p-3">Baixado em</th>
+                  <th className="text-left p-3">Origem / Motivo</th>
+                  <th className="text-right p-3">Total</th>
+                  <th className="text-right p-3">Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orders.map(o => (
+                  <tr key={o.order_id} className="border-t border-border hover:bg-amber-50/30" data-testid={`written-off-row-${o.order_id}`}>
+                    <td className="p-3 font-mono text-xs">
+                      #{o.order_id.slice(-8).toUpperCase()}
+                      <div className="mt-0.5">
+                        <Badge variant="error">Baixado</Badge>
+                      </div>
+                    </td>
+                    <td className="p-3">
+                      <div className="font-semibold">{o.customer_name}</div>
+                      <div className="text-xs text-txt-secondary">{o.customer_email}</div>
+                      {(o.customer_cpf || o.customer_cpf_digits) && (
+                        <div className="text-[11px] text-txt-secondary font-mono mt-0.5">
+                          CPF: {formatCpf(o.customer_cpf || o.customer_cpf_digits)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 text-xs text-txt-secondary">{formatDateTime(o.created_at)}</td>
+                    <td className="p-3 text-xs font-medium text-amber-900">
+                      {o.written_off_at ? formatDateTime(o.written_off_at) : '—'}
+                    </td>
+                    <td className="p-3 text-xs">
+                      <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase mb-1 ${
+                        o.written_off_mode === 'auto' || o.written_off_by === 'auto'
+                          ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                          : 'bg-slate-100 text-slate-700 border border-slate-200'
+                      }`}>
+                        {o.written_off_mode === 'auto' || o.written_off_by === 'auto' ? 'Automática' : `Manual (${o.written_off_by || 'admin'})`}
+                      </span>
+                      <div className="text-txt-secondary max-w-xs">{o.written_off_reason || 'Pagamento pendente expirado'}</div>
+                    </td>
+                    <td className="p-3 text-right font-bold text-txt-secondary line-through">{formatCurrency(o.total)}</td>
+                    <td className="p-3 text-right whitespace-nowrap">
+                      <button onClick={() => setSelected(o)} className="p-2 hover:bg-bg-secondary rounded" title="Ver detalhes" data-testid={`view-written-off-${o.order_id}`}>
+                        <Eye className="w-4 h-4" />
+                      </button>
+                      <button onClick={() => restoreWrittenOffOrder(o)} className="p-2 hover:bg-emerald-50 rounded ml-1" title="Restaurar para lista de pedidos" data-testid={`restore-written-off-${o.order_id}`}>
+                        <RotateCcw className="w-4 h-4 text-emerald-600" />
+                      </button>
+                      <button onClick={() => deleteOrder(o)} className="p-2 hover:bg-red-50 rounded ml-1" title="Deletar permanentemente" data-testid={`delete-written-off-${o.order_id}`}>
+                        <Trash2 className="w-4 h-4 text-red-500" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {orders.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="p-10 text-center text-txt-secondary">
+                      Nenhum pedido baixado encontrado.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="px-4 pb-4">
+            <Pagination page={page} pages={pages} total={total} limit={PAGE_LIMIT} onChange={(p) => load(p, 'written_off')} testId="written-off-pagination" />
+          </div>
+        </div>
+      ) : (
         <div className="bg-white rounded-xl border border-border overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -371,6 +604,11 @@ export default function AdminOrders() {
                             title="Anexar Nota Fiscal"
                           >
                             <Paperclip className="w-4 h-4 text-indigo-600" />
+                          </button>
+                        )}
+                        {o.order_status === 'pending' && o.payment_status !== 'paid' && (
+                          <button onClick={() => writeOffOrder(o)} className="p-2 hover:bg-amber-50 rounded ml-1" data-testid={`writeoff-order-${o.order_id}`} title="Dar baixa neste pedido pendente (move para Pedidos Baixados)">
+                            <Archive className="w-4 h-4 text-amber-600" />
                           </button>
                         )}
                         <button onClick={() => deleteOrder(o)} className="p-2 hover:bg-red-50 rounded ml-1" data-testid={`delete-order-${o.order_id}`} title="Deletar pedido"><Trash2 className="w-4 h-4 text-red-500" /></button>
@@ -595,6 +833,24 @@ export default function AdminOrders() {
                 </div>
               )}
 
+              {(selected.written_off || selected.order_status === 'written_off') && (
+                <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 text-xs space-y-2" data-testid="order-written-off-banner">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="font-bold text-amber-900 flex items-center gap-1.5 text-sm">
+                      <Archive className="w-4 h-4 text-amber-700" /> Pedido Baixado
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => restoreWrittenOffOrder(selected)} className="border-emerald-300 text-emerald-700 hover:bg-emerald-50">
+                      <RotateCcw className="w-3.5 h-3.5" /> Restaurar para pedidos ativos
+                    </Button>
+                  </div>
+                  <div className="text-amber-950/80 space-y-0.5">
+                    <div><b>Baixado em:</b> {selected.written_off_at ? formatDateTime(selected.written_off_at) : '—'}</div>
+                    <div><b>Origem:</b> {selected.written_off_mode === 'auto' || selected.written_off_by === 'auto' ? 'Baixa automática' : `Manual (${selected.written_off_by || 'admin'})`}</div>
+                    <div><b>Motivo:</b> {selected.written_off_reason || 'Pagamento pendente expirado'}</div>
+                  </div>
+                </div>
+              )}
+
               <div className="border-t border-border pt-4">
                 <div className="text-sm font-bold mb-2">Atualizar status</div>
                 <div className="flex flex-wrap gap-2">
@@ -609,6 +865,15 @@ export default function AdminOrders() {
                       {STATUSES.find(s => s.value === st)?.label}
                     </button>
                   ))}
+                  {selected.order_status === 'pending' && selected.payment_status !== 'paid' && !selected.written_off && (
+                    <button
+                      onClick={() => writeOffOrder(selected)}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 flex items-center gap-1"
+                      data-testid="writeoff-order-modal-btn"
+                    >
+                      <Archive className="w-3.5 h-3.5" /> Dar baixa (mover para baixados)
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -673,6 +938,179 @@ export default function AdminOrders() {
           onClose={() => setAcceptanceModal(null)}
         />
       )}
+
+      {/* Modal de Configuração de Baixa Automática de Pedidos Pendentes */}
+      {showWriteoffModal && (
+        <WriteoffConfigModal
+          config={writeoffConfig}
+          onClose={() => setShowWriteoffModal(false)}
+          onSaved={async (updatedCfg) => {
+            setWriteoffConfig(updatedCfg);
+            await load(1, activeTab);
+          }}
+          onRunNow={async () => {
+            await runBatchWriteoff();
+          }}
+          running={runningWriteoff}
+        />
+      )}
+    </div>
+  );
+}
+
+function WriteoffConfigModal({ config, onClose, onSaved, onRunNow, running }) {
+  const [enabled, setEnabled] = useState(!!config?.enabled);
+  const [value, setValue] = useState(config?.value ?? 72);
+  const [unit, setUnit] = useState(config?.unit === 'days' ? 'days' : 'hours');
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    const numVal = parseInt(value, 10);
+    if (!numVal || numVal < 1) {
+      toast.error('Informe um tempo mínimo de 1 hora ou 1 dia.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await api.put('/api/admin/orders/auto-writeoff-config', {
+        enabled,
+        value: numVal,
+        unit,
+      });
+      toast.success('Configuração de baixa automática salva!');
+      await onSaved?.(updated);
+    } catch (err) {
+      toast.error(err.message || 'Erro ao salvar configuração');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={onClose} data-testid="writeoff-config-modal">
+      <div className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl border border-border" onClick={e => e.stopPropagation()}>
+        <div className="p-5 border-b border-border flex items-center justify-between bg-amber-50/50">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-heading font-black text-lg text-txt-primary">Baixa Automática de Pedidos</h2>
+              <p className="text-xs text-txt-secondary">Remove pedidos com pagamento pendente expirado da lista principal.</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1 text-txt-secondary hover:text-txt-primary"><X className="w-5 h-5" /></button>
+        </div>
+
+        <form onSubmit={handleSave} className="p-5 space-y-5">
+          <label className="flex items-start gap-3 p-3.5 rounded-xl border border-border bg-bg-secondary/50 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={e => setEnabled(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-amber-600 rounded"
+              data-testid="modal-writeoff-enabled"
+            />
+            <div>
+              <div className="text-sm font-bold text-txt-primary">Ativar baixa automática periódica</div>
+              <div className="text-xs text-txt-secondary mt-0.5">
+                A cada 15 minutos, o sistema verifica pedidos com pagamento pendente acima do tempo limite, estorna estoque/cashback/voucher/cupom e move para a tabela <strong>Pedidos Baixados</strong>.
+              </div>
+            </div>
+          </label>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Tempo pendente até baixar"
+              type="number"
+              min="1"
+              step="1"
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              data-testid="modal-writeoff-value"
+            />
+            <div>
+              <label className="text-sm font-bold text-txt-secondary block mb-1">Unidade</label>
+              <select
+                value={unit}
+                onChange={e => setUnit(e.target.value)}
+                className="w-full h-10 px-3 border border-border rounded-lg text-sm bg-white"
+                data-testid="modal-writeoff-unit"
+              >
+                <option value="hours">Horas</option>
+                <option value="days">Dias</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-txt-secondary mb-1.5">Atalhos rápidos:</div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: '12 horas', v: 12, u: 'hours' },
+                { label: '24 horas', v: 24, u: 'hours' },
+                { label: '48 horas', v: 48, u: 'hours' },
+                { label: '3 dias', v: 3, u: 'days' },
+                { label: '7 dias', v: 7, u: 'days' },
+                { label: '15 dias', v: 15, u: 'days' },
+                { label: '30 dias', v: 30, u: 'days' },
+              ].map(p => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => { setValue(p.v); setUnit(p.u); }}
+                  className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition ${
+                    Number(value) === p.v && unit === p.u
+                      ? 'bg-amber-600 text-white border-amber-700'
+                      : 'bg-bg-secondary border-border text-txt-primary hover:border-amber-400'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {config && (
+            <div className="bg-slate-50 border border-border rounded-xl p-3.5 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-txt-secondary">Pedidos pendentes no sistema:</span>
+                <span className="font-bold">{config.total_pending_count ?? 0}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-txt-secondary">Elegíveis p/ baixa agora (&gt; {config.label}):</span>
+                <span className="font-bold text-amber-700">{config.eligible_now_count ?? 0}</span>
+              </div>
+              {config.last_run && (
+                <div className="flex justify-between pt-1 border-t border-border/60 text-[11px] text-txt-secondary">
+                  <span>Última execução:</span>
+                  <span>{formatDateTime(config.last_run)} ({config.last_count || 0} baixado(s))</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-3 border-t border-border flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={onRunNow}
+              loading={running}
+              className="border-amber-300 text-amber-800 hover:bg-amber-50 text-xs"
+              data-testid="modal-run-writeoff-now"
+            >
+              <Play className="w-3.5 h-3.5" /> Executar baixa agora
+            </Button>
+            <div className="flex gap-2">
+              <Button type="button" variant="ghost" onClick={onClose}>Fechar</Button>
+              <Button type="submit" loading={saving} data-testid="modal-save-writeoff-btn">
+                <Save className="w-4 h-4" /> Salvar configuração
+              </Button>
+            </div>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -953,7 +1391,8 @@ function OperySyncSection({ order, onRefresh }) {
   const sync = async () => {
     setSyncing(true);
     try {
-      const r = await api.post(`/api/admin/opery/dispatch/${order.order_id}`);
+      const isForce = status?.dispatch?.status === 'success';
+      const r = await api.post(`/api/admin/opery/dispatch/${order.order_id}${isForce ? '?force=true' : ''}`);
       if (r.status === 'success') toast.success('Sincronizado com Opery');
       else if (r.status === 'pending_config') toast.info('Enfileirado (URL da Opery não configurada)');
       else toast.error(`Falhou: ${r.error || 'erro desconhecido'}`);

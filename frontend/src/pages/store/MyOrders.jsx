@@ -14,6 +14,7 @@ const STATUS_LABELS = {
   available_for_pickup: { label: 'Disponível para retirada', variant: 'info' },
   delivered: { label: 'Entregue', variant: 'success' },
   cancelled: { label: 'Cancelado', variant: 'error' },
+  written_off: { label: 'Baixado / Expirado', variant: 'error' },
 };
 
 export default function MyOrders() {

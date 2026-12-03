@@ -11,7 +11,7 @@ import traceback
 import bcrypt
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Dict, Any, Union, Tuple
+from typing import Optional, List, Dict, Any, Union, Tuple, Set
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
@@ -162,6 +162,13 @@ DEFAULT_SETTINGS = {
     "ipag_sandbox_api_key": "",
     "ipag_prod_api_id": "",
     "ipag_prod_api_key": "",
+    # Baixa automatica de pedidos com pagamento pendente expirado
+    "pending_order_auto_writeoff_enabled": False,
+    "pending_order_auto_writeoff_value": 72,
+    "pending_order_auto_writeoff_unit": "hours",  # "hours" | "days"
+    "pending_order_auto_writeoff_hours": 72.0,
+    "pending_order_auto_writeoff_last_run": None,
+    "pending_order_auto_writeoff_last_count": 0,
 }
 
 async def get_settings(db):
@@ -560,6 +567,7 @@ async def lifespan(app: FastAPI):
         await app.db.products.create_index("category")
         await app.db.orders.create_index("order_id", unique=True)
         await app.db.orders.create_index("user_id")
+        await app.db.orders.create_index("written_off")
         await app.db.orders.create_index("invoice_number", unique=True, sparse=True)
         await app.db.categories.create_index("category_id", unique=True)
         await app.db.carts.create_index("user_id", unique=True)
@@ -712,6 +720,16 @@ async def lifespan(app: FastAPI):
                     logger.exception(f"[convenio-closing-cron] falhou: {e}")
             _sch.add_job(_convenio_closing_cron, _CT(day=1, hour=0, minute=15, timezone=multiplier_campaign.TZ_BR), id="convenio_monthly_closing", replace_existing=True)
             logger.info("Scheduler fechamento mensal do Convenio registrado (dia 1 00:15 BR)")
+            # Baixa automatica de pedidos pendentes expirados (verifica a cada 15 minutos)
+            async def _pending_orders_auto_writeoff_cron():
+                try:
+                    res = await process_auto_writeoff_pending_orders(app.db, force_run=False, actor="auto")
+                    if res.get("written_off_count", 0) > 0:
+                        logger.info(f"[auto-writeoff-cron] Baixa automatica executada: {res['written_off_count']} pedido(s)")
+                except Exception as e:
+                    logger.exception(f"[auto-writeoff-cron] falhou: {e}")
+            _sch.add_job(_pending_orders_auto_writeoff_cron, _CT(minute="*/15", timezone=multiplier_campaign.TZ_BR), id="pending_orders_auto_writeoff", replace_existing=True)
+            logger.info("Scheduler baixa automatica de pedidos pendentes registrado (a cada 15 min)")
     except Exception as e:
         logger.warning(f"Falha ao registrar cron da campanha do multiplicador: {e}")
     # indice unico para multiplier_status
@@ -3365,34 +3383,414 @@ async def get_order_tracking(request: Request, order_id: str, user: dict = Depen
 
 # ==================== ADMIN ORDERS ====================
 
+
+def _parse_iso_dt_utc(val: Optional[str]) -> Optional[datetime]:
+    if not val:
+        return None
+    try:
+        raw = str(val).strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _resolve_writeoff_hours(settings: Dict) -> tuple:
+    """Retorna (hours, value, unit, human_label) a partir da configuracao."""
+    unit = str(settings.get("pending_order_auto_writeoff_unit") or "hours").strip().lower()
+    if unit not in ("hours", "days"):
+        unit = "hours"
+    try:
+        val = float(settings.get("pending_order_auto_writeoff_value") or 0)
+    except Exception:
+        val = 0.0
+    if val <= 0:
+        try:
+            hours = float(settings.get("pending_order_auto_writeoff_hours") or 72)
+        except Exception:
+            hours = 72.0
+        val = round(hours / 24.0, 2) if unit == "days" else hours
+    hours = round(val * 24.0, 2) if unit == "days" else round(val, 2)
+    val_display = int(val) if float(val).is_integer() else val
+    label = f"{val_display} {'dia' if val_display == 1 else 'dias'}" if unit == "days" else f"{val_display} {'hora' if val_display == 1 else 'horas'}"
+    return hours, val, unit, label
+
+
+async def _writeoff_single_order(
+    db,
+    order: Dict,
+    actor: str = "auto",
+    reason: Optional[str] = None,
+) -> Dict:
+    """Da baixa em um pedido com pagamento pendente, revertendo estoque, cashback, voucher, bonus e cupom."""
+    order_id = order.get("order_id")
+    if not order_id:
+        raise ValueError("order_id invalido")
+
+    if order.get("payment_status") == "paid" or order.get("order_status") in (
+        "paid", "separating", "shipped", "available_for_pickup", "delivered"
+    ):
+        raise ValueError("Nao e possivel dar baixa em um pedido ja pago/processado")
+
+    if order.get("written_off") or order.get("order_status") == "written_off":
+        return {"already_written_off": True, "order": order}
+
+    reverted = {
+        "stock_restored": False,
+        "cashback_reverted": 0.0,
+        "voucher_reverted": 0.0,
+        "warranty_bonuses_reverted": 0,
+        "coupon_reverted": None,
+    }
+
+    # 1) Restaurar estoque (se ainda nao restaurado e produto controla estoque)
+    if not order.get("stock_restored") and order.get("order_status") not in ("cancelled", "written_off"):
+        for it in (order.get("items") or []):
+            pid = it.get("product_id")
+            qty = int(it.get("quantity") or 0)
+            if pid and qty > 0:
+                prod = await db.products.find_one({"product_id": pid}, {"manage_stock": 1})
+                if not prod or prod.get("manage_stock", True):
+                    await db.products.update_one({"product_id": pid}, {"$inc": {"stock": qty}})
+                    reverted["stock_restored"] = True
+
+    # 2) Estornar uso de cashback (cashback_usages)
+    cb_uses = await db.cashback_usages.find({"order_id": order_id, "status": "applied"}).to_list(20)
+    for cu in cb_uses:
+        amt = float(cu.get("amount") or 0)
+        await db.cashback_usages.update_one(
+            {"_id": cu["_id"]},
+            {"$set": {"status": "cancelled", "cancelled_at": now_iso(), "cancelled_reason": "order_writeoff"}},
+        )
+        if amt > 0 and cu.get("user_id"):
+            await db.users.update_one(
+                {"user_id": cu["user_id"]},
+                {"$inc": {"cashback_used_total": -amt}},
+            )
+            reverted["cashback_reverted"] = round(reverted["cashback_reverted"] + amt, 2)
+
+    # 3) Estornar voucher pre-pago (se debitado no checkout)
+    voucher_used = float(order.get("voucher_used") or 0)
+    if voucher_used > 0 and not order.get("voucher_restored") and order.get("user_id"):
+        await db.users.update_one(
+            {"user_id": order["user_id"]},
+            {
+                "$inc": {"voucher_balance": voucher_used},
+                "$push": {
+                    "voucher_history": {
+                        "delta": voucher_used,
+                        "source": "order_writeoff",
+                        "order_id": order_id,
+                        "at": now_iso(),
+                    }
+                },
+            },
+        )
+        reverted["voucher_reverted"] = voucher_used
+
+    # 4) Liberar bonus de garantia consumidos por este pedido
+    wb_res = await db.warranty_bonuses.update_many(
+        {"used_in_order_id": order_id, "status": "used"},
+        {"$set": {"status": "claimed"}, "$unset": {"used_in_order_id": "", "used_at": ""}},
+    )
+    reverted["warranty_bonuses_reverted"] = wb_res.modified_count
+
+    # 5) Reverter usage_count do cupom (se usado e ainda nao revertido)
+    if order.get("coupon_code") and not order.get("coupon_reverted"):
+        coupon = await db.coupons.find_one({"code": order["coupon_code"]})
+        if coupon and (coupon.get("usage_count") or 0) > 0:
+            await db.coupons.update_one(
+                {"code": order["coupon_code"]},
+                {"$inc": {"usage_count": -1}},
+            )
+            reverted["coupon_reverted"] = order["coupon_code"]
+
+    # 6) Cancelar eventuais comissoes pendentes associadas
+    await db.commissions.update_many(
+        {"order_id": order_id, "status": {"$in": ["pending", "pending_enrollment"]}},
+        {"$set": {"status": "cancelled", "cancelled_at": now_iso()}},
+    )
+
+    now_ts = now_iso()
+    final_reason = (reason or "").strip() or (
+        "Pagamento pendente expirado automaticamente" if actor == "auto" else "Baixa manual pelo administrador"
+    )
+    new_pay_status = order.get("payment_status")
+    if new_pay_status in (None, "", "pending"):
+        new_pay_status = "expired"
+
+    await db.orders.update_one(
+        {"order_id": order_id},
+        {
+            "$set": {
+                "written_off": True,
+                "written_off_at": now_ts,
+                "written_off_by": actor,
+                "written_off_mode": "auto" if actor == "auto" else "manual",
+                "written_off_reason": final_reason,
+                "previous_order_status": order.get("order_status") or "pending",
+                "order_status": "written_off",
+                "payment_status": new_pay_status,
+                "stock_restored": True,
+                "voucher_restored": bool(voucher_used > 0) or bool(order.get("voucher_restored")),
+                "coupon_reverted": bool(order.get("coupon_code")) or bool(order.get("coupon_reverted")),
+                "updated_at": now_ts,
+            }
+        },
+    )
+    updated = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    return {"already_written_off": False, "reverted": reverted, "order": updated}
+
+
+async def process_auto_writeoff_pending_orders(
+    db,
+    force_run: bool = False,
+    override_hours: Optional[float] = None,
+    actor: str = "auto",
+) -> Dict:
+    """Varre pedidos com pagamento pendente acima do tempo configurado e realiza a baixa."""
+    settings = await get_settings(db)
+    enabled = bool(settings.get("pending_order_auto_writeoff_enabled", False))
+    if not force_run and not enabled:
+        return {"ran": False, "reason": "disabled", "written_off_count": 0, "order_ids": []}
+
+    hours, val, unit, label = _resolve_writeoff_hours(settings)
+    if override_hours is not None and override_hours > 0:
+        hours = float(override_hours)
+        label = f"{int(hours) if hours.is_integer() else hours} hora(s)"
+
+    if hours <= 0:
+        return {"ran": False, "reason": "invalid_timeout", "written_off_count": 0, "order_ids": []}
+
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+
+    candidates = await db.orders.find(
+        {
+            "order_status": "pending",
+            "payment_status": {"$ne": "paid"},
+            "written_off": {"$ne": True},
+        },
+        {"_id": 0},
+    ).to_list(2000)
+
+    written_off_ids = []
+    errors = []
+    reason_text = (
+        f"Baixa automática: pagamento pendente há mais de {label}"
+        if actor == "auto"
+        else f"Baixa em lote ({actor}): pagamento pendente há mais de {label}"
+    )
+
+    for order in candidates:
+        created_dt = _parse_iso_dt_utc(order.get("created_at"))
+        if not created_dt or created_dt > cutoff_dt:
+            continue
+        try:
+            res = await _writeoff_single_order(db, order, actor=actor, reason=reason_text)
+            if not res.get("already_written_off"):
+                written_off_ids.append(order["order_id"])
+        except Exception as e:
+            logger.warning(f"Erro ao dar baixa no pedido {order.get('order_id')}: {e}")
+            errors.append({"order_id": order.get("order_id"), "error": str(e)})
+
+    now_ts = now_iso()
+    await db.settings.update_one(
+        {"_id": "global"},
+        {
+            "$set": {
+                "pending_order_auto_writeoff_last_run": now_ts,
+                "pending_order_auto_writeoff_last_count": len(written_off_ids),
+            }
+        },
+        upsert=True,
+    )
+
+    return {
+        "ran": True,
+        "written_off_count": len(written_off_ids),
+        "order_ids": written_off_ids,
+        "errors": errors,
+        "hours": hours,
+        "label": label,
+        "cutoff_iso": cutoff_dt.isoformat(),
+        "ran_at": now_ts,
+    }
+
+
+@app.get("/api/admin/orders/auto-writeoff-config")
+async def admin_get_auto_writeoff_config(request: Request, user: dict = Depends(require_admin())):
+    db = request.app.db
+    s = await get_settings(db)
+    hours, val, unit, label = _resolve_writeoff_hours(s)
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+
+    # Conta quantos pedidos pendentes seriam baixados agora com a configuracao atual
+    candidates = await db.orders.find(
+        {"order_status": "pending", "payment_status": {"$ne": "paid"}, "written_off": {"$ne": True}},
+        {"_id": 0, "created_at": 1},
+    ).to_list(2000)
+    eligible_now = 0
+    for c in candidates:
+        dt = _parse_iso_dt_utc(c.get("created_at"))
+        if dt and dt <= cutoff_dt:
+            eligible_now += 1
+
+    return {
+        "enabled": bool(s.get("pending_order_auto_writeoff_enabled", False)),
+        "value": val,
+        "unit": unit,
+        "hours": hours,
+        "label": label,
+        "last_run": s.get("pending_order_auto_writeoff_last_run"),
+        "last_count": int(s.get("pending_order_auto_writeoff_last_count") or 0),
+        "eligible_now_count": eligible_now,
+        "total_pending_count": len(candidates),
+    }
+
+
+@app.put("/api/admin/orders/auto-writeoff-config")
+async def admin_update_auto_writeoff_config(request: Request, user: dict = Depends(require_admin())):
+    db = request.app.db
+    body = await request.json()
+    enabled = bool(body.get("enabled", False))
+    unit = str(body.get("unit") or "hours").strip().lower()
+    if unit not in ("hours", "days"):
+        raise HTTPException(status_code=400, detail="Unidade invalida. Use 'hours' ou 'days'.")
+    try:
+        val = float(body.get("value") or 0)
+    except Exception:
+        val = 0.0
+    if val < 1:
+        raise HTTPException(status_code=400, detail="Informe um tempo minimo de pelo menos 1 hora/dia.")
+    hours = round(val * 24.0, 2) if unit == "days" else round(val, 2)
+
+    await db.settings.update_one(
+        {"_id": "global"},
+        {
+            "$set": {
+                "pending_order_auto_writeoff_enabled": enabled,
+                "pending_order_auto_writeoff_value": int(val) if val.is_integer() else val,
+                "pending_order_auto_writeoff_unit": unit,
+                "pending_order_auto_writeoff_hours": hours,
+                "updated_at": now_iso(),
+            }
+        },
+        upsert=True,
+    )
+    return await admin_get_auto_writeoff_config(request, user)
+
+
+@app.post("/api/admin/orders/auto-writeoff/run")
+async def admin_run_auto_writeoff(request: Request, user: dict = Depends(require_admin())):
+    """Executa imediatamente a baixa em lote de pedidos pendentes expirados conforme o tempo configurado."""
+    db = request.app.db
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    override_hours = body.get("override_hours") if isinstance(body, dict) else None
+    actor = user.get("email") or user.get("user_id") or "admin"
+    res = await process_auto_writeoff_pending_orders(
+        db, force_run=True, override_hours=float(override_hours) if override_hours else None, actor=actor
+    )
+    return res
+
+
+@app.post("/api/admin/orders/{order_id}/write-off")
+async def admin_writeoff_order(request: Request, order_id: str, user: dict = Depends(require_admin())):
+    """Da baixa manualmente em um pedido com pagamento pendente."""
+    db = request.app.db
+    order = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Pedido nao encontrado")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    reason = (body.get("reason") or "").strip() if isinstance(body, dict) else ""
+    actor = user.get("email") or user.get("user_id") or "admin"
+    try:
+        res = await _writeoff_single_order(db, order, actor=actor, reason=reason or None)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, **res}
+
+
+@app.post("/api/admin/orders/{order_id}/restore-writeoff")
+async def admin_restore_writeoff_order(request: Request, order_id: str, user: dict = Depends(require_admin())):
+    """Restaura um pedido baixado de volta para a lista principal (como pendente)."""
+    db = request.app.db
+    order = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="Pedido nao encontrado")
+    if not order.get("written_off") and order.get("order_status") != "written_off":
+        raise HTTPException(status_code=400, detail="Este pedido nao esta baixado")
+
+    prev_status = order.get("previous_order_status") or "pending"
+    if prev_status == "written_off":
+        prev_status = "pending"
+    await db.orders.update_one(
+        {"order_id": order_id},
+        {
+            "$set": {
+                "written_off": False,
+                "order_status": prev_status,
+                "payment_status": "pending",
+                "restored_from_writeoff_at": now_iso(),
+                "restored_from_writeoff_by": user.get("email") or user.get("user_id"),
+                "updated_at": now_iso(),
+            }
+        },
+    )
+    updated = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    return {"ok": True, "order": updated}
+
+
 @app.get("/api/admin/orders")
-async def admin_list_orders(request: Request, status: Optional[str] = None, search: Optional[str] = None, tenant: Optional[str] = None, missing_data: Optional[bool] = False, pickup: Optional[bool] = False, missing_nf: Optional[bool] = False, network_type: Optional[str] = None, page: int = 1, limit: int = 20, user: dict = Depends(require_admin())):
+async def admin_list_orders(request: Request, status: Optional[str] = None, search: Optional[str] = None, tenant: Optional[str] = None, missing_data: Optional[bool] = False, pickup: Optional[bool] = False, missing_nf: Optional[bool] = False, network_type: Optional[str] = None, written_off: Optional[bool] = False, page: int = 1, limit: int = 20, user: dict = Depends(require_admin())):
     db = request.app.db
     q = {}
-    if status:
-        q["order_status"] = status
+    and_clauses = []
+
+    # Separacao limpa: lista principal exclui pedidos baixados; tabela de baixados traz apenas eles
+    if written_off or status == "written_off":
+        and_clauses.append({"$or": [{"written_off": True}, {"order_status": "written_off"}]})
+    else:
+        and_clauses.append({"written_off": {"$ne": True}})
+        and_clauses.append({"order_status": {"$ne": "written_off"}})
+        if status:
+            q["order_status"] = status
+
     if pickup:
         q["is_pickup"] = True
     # Iter 43: filtro por tenant (param ou header X-Tenant)
     selected_tenant = (tenant or request.headers.get("x-tenant") or "").strip().lower() or None
+    tenant_base = {}
     if selected_tenant in {"oxxpharma", "pharmakon"}:
         q["tenant"] = selected_tenant
+        tenant_base["tenant"] = selected_tenant
     if search:
-        q["$or"] = [{"order_id": {"$regex": search, "$options": "i"}}, {"customer_name": {"$regex": search, "$options": "i"}}, {"customer_email": {"$regex": search, "$options": "i"}}]
+        and_clauses.append({"$or": [
+            {"order_id": {"$regex": search, "$options": "i"}},
+            {"customer_name": {"$regex": search, "$options": "i"}},
+            {"customer_email": {"$regex": search, "$options": "i"}},
+        ]})
     # Iter 45: filtro de pedidos com dados fiscais/logisticos faltantes (CPF ou CEP).
     if missing_data:
-        q["$and"] = (q.get("$and") or []) + [{"$or": [
+        and_clauses.append({"$or": [
             {"customer_cpf_digits": {"$in": [None, ""]}},
             {"customer_cpf_digits": {"$exists": False}},
             {"shipping_address.zip_code": {"$in": [None, ""]}},
             {"shipping_address.zip_code": {"$not": {"$regex": r"\d{5}-?\d{3}"}}},
-        ]}]
+        ]})
     if missing_nf:
-        q["$and"] = (q.get("$and") or []) + [{"$or": [
+        and_clauses.append({"$or": [
             {"nf_meta": None},
             {"nf_meta": {"$exists": False}},
             {"nf_meta": {}}
-        ]}]
+        ]})
     if network_type:
         net_val = network_type.strip().lower()
         if net_val == "distributor":
@@ -3405,8 +3803,22 @@ async def admin_list_orders(request: Request, status: Optional[str] = None, sear
             net_uids = await db.users.distinct("user_id", {"$or": [{"network_type": net_val}, {"networks": net_val}]})
             q["user_id"] = {"$in": net_uids}
 
+    if and_clauses:
+        q["$and"] = and_clauses
+
+    sort_field = [("written_off_at", -1), ("created_at", -1)] if (written_off or status == "written_off") else [("created_at", -1)]
     total = await db.orders.count_documents(q)
-    orders = await db.orders.find(q, {"_id": 0}).sort("created_at", -1).skip((page-1)*limit).limit(limit).to_list(limit)
+    orders = await db.orders.find(q, {"_id": 0}).sort(sort_field).skip((page-1)*limit).limit(limit).to_list(limit)
+
+    written_off_total = await db.orders.count_documents({
+        **tenant_base,
+        "$or": [{"written_off": True}, {"order_status": "written_off"}],
+    })
+    active_total = await db.orders.count_documents({
+        **tenant_base,
+        "written_off": {"$ne": True},
+        "order_status": {"$ne": "written_off"},
+    })
 
     # Enrich customer_cpf, customer_phone, and customer_network_type from user record
     uids = list({o.get("user_id") for o in orders if o.get("user_id")})
@@ -3446,7 +3858,14 @@ async def admin_list_orders(request: Request, status: Optional[str] = None, sear
                     it["is_kit"] = True
                     it["kit_items"] = kit_map[it["product_id"]].get("kit_items") or []
 
-    return {"orders": orders, "total": total, "page": page, "pages": max(1, (total + limit - 1) // limit)}
+    return {
+        "orders": orders,
+        "total": total,
+        "page": page,
+        "pages": max(1, (total + limit - 1) // limit),
+        "active_total": active_total,
+        "written_off_total": written_off_total,
+    }
 
 
 @app.post("/api/admin/orders/backfill-missing-data")
@@ -3937,9 +4356,9 @@ async def admin_delete_order(
 
     # 4) Reverter estoque (apenas se pedido tinha items abatidos e admin pediu)
     if restore_stock and order.get("items"):
-        # Se o pedido ja foi cancelado antes, o estoque pode ter sido restaurado;
-        # evitamos dupla restauracao checando o status.
-        if order.get("order_status") not in ("cancelled",):
+        # Se o pedido ja foi cancelado ou baixado antes, o estoque ja foi restaurado;
+        # evitamos dupla restauracao checando o status e a flag stock_restored.
+        if order.get("order_status") not in ("cancelled", "written_off") and not order.get("stock_restored"):
             for it in order["items"]:
                 prod = await db.products.find_one({"product_id": it["product_id"]}, {"manage_stock": 1})
                 if not prod or prod.get("manage_stock", True):
@@ -3949,8 +4368,8 @@ async def admin_delete_order(
                     )
             summary["stock_restored"] = True
 
-    # 5) Reverter usage_count do cupom (se o pedido usou)
-    if order.get("coupon_code"):
+    # 5) Reverter usage_count do cupom (se o pedido usou e ainda nao foi revertido)
+    if order.get("coupon_code") and not order.get("coupon_reverted"):
         coupon = await db.coupons.find_one({"code": order["coupon_code"]})
         if coupon and (coupon.get("usage_count") or 0) > 0:
             await db.coupons.update_one(
@@ -6133,6 +6552,8 @@ async def create_payment(request: Request, order_id: str, user: dict = Depends(g
         raise HTTPException(status_code=403, detail="Acesso negado")
     if order.get("payment_status") == "paid":
         raise HTTPException(status_code=400, detail="Pedido ja pago")
+    if order.get("order_status") in ("cancelled", "written_off") or order.get("written_off"):
+        raise HTTPException(status_code=400, detail="Pedido cancelado ou baixado por expiracao")
 
     order_total = float(order.get("total") or 0)
     if order_total <= 0.005:
@@ -6310,7 +6731,7 @@ async def mark_order_paid(db, order_id: str, payment_id: Optional[str] = None, s
     """
     updated = await db.orders.find_one_and_update(
         {"order_id": order_id, "payment_status": {"$ne": "paid"}},
-        {"$set": {"payment_status": "paid", "order_status": "paid", "paid_at": now_iso(), "payment_id": payment_id, "paid_via": source}},
+        {"$set": {"payment_status": "paid", "order_status": "paid", "written_off": False, "paid_at": now_iso(), "payment_id": payment_id, "paid_via": source}},
         return_document=True,
     )
     if updated is None:
@@ -7218,8 +7639,26 @@ async def update_admin_settings(request: Request, user: dict = Depends(require_s
         "d4sign_oxx_signer_name", "d4sign_oxx_signer_email",
         # WhatsApp de Vendas
         "whatsapp_enabled", "whatsapp_number", "whatsapp_message_template",
+        # Baixa automatica de pedidos pendentes
+        "pending_order_auto_writeoff_enabled",
+        "pending_order_auto_writeoff_value",
+        "pending_order_auto_writeoff_unit",
+        "pending_order_auto_writeoff_hours",
     }
     update = {k: v for k, v in body.items() if k in allowed_keys}
+    # Sincroniza pending_order_auto_writeoff_hours quando value/unit forem atualizados
+    if "pending_order_auto_writeoff_value" in update or "pending_order_auto_writeoff_unit" in update:
+        cur_s = await get_settings(db)
+        w_unit = str(update.get("pending_order_auto_writeoff_unit") or cur_s.get("pending_order_auto_writeoff_unit") or "hours").lower()
+        if w_unit not in ("hours", "days"):
+            w_unit = "hours"
+        try:
+            w_val = max(1.0, float(update.get("pending_order_auto_writeoff_value") or cur_s.get("pending_order_auto_writeoff_value") or 72))
+        except Exception:
+            w_val = 72.0
+        update["pending_order_auto_writeoff_unit"] = w_unit
+        update["pending_order_auto_writeoff_value"] = int(w_val) if w_val.is_integer() else w_val
+        update["pending_order_auto_writeoff_hours"] = round(w_val * 24.0, 2) if w_unit == "days" else round(w_val, 2)
     # Sanitizar generations (garantir lista de 6 floats)
     for key in ("network1_generations", "network2_generations"):
         if key in update:

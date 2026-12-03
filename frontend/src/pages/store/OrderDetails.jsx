@@ -31,6 +31,7 @@ const STATUS_LABELS = {
   available_for_pickup: { label: 'Disponível para retirada', variant: 'info' },
   delivered: { label: 'Entregue', variant: 'success' },
   cancelled: { label: 'Cancelado', variant: 'error' },
+  written_off: { label: 'Baixado / Expirado', variant: 'error' },
 };
 
 export default function OrderDetails() {
@@ -157,7 +158,7 @@ export default function OrderDetails() {
 
   const status = STATUS_LABELS[order.order_status] || STATUS_LABELS.pending;
   const isPaid = order.payment_status === 'paid' || order.order_status === 'paid';
-  const isCancelled = order.order_status === 'cancelled';
+  const isCancelled = order.order_status === 'cancelled' || order.order_status === 'written_off' || !!order.written_off;
   const isUnpaid = !isPaid && !isCancelled;
   const isRejected = order.payment_status === 'rejected';
 
