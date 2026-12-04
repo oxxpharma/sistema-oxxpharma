@@ -30,7 +30,7 @@ export default function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false);
   const [showNewAddr, setShowNewAddr] = useState(false);
   const [newAddr, setNewAddr] = useState(emptyAddr);
-  const [selectedShipping, setSelectedShipping] = useState(() => loadSelectedShipping());
+  const [selectedShipping, setSelectedShipping] = useState(() => loadSelectedShipping(user?.user_id || null));
   const settings = useSiteSettings();
   const pickupCfg = settings?.pickup;
   const [pickup, setPickup] = useState(() => localStorage.getItem(PICKUP_KEY) === '1');
@@ -845,6 +845,7 @@ export default function CheckoutPage() {
                     initialCep={selectedAddrCep}
                     readOnlyCep
                     autoCalculate
+                    userId={user?.user_id || null}
                     onSelect={(opt) => setSelectedShipping(opt)}
                   />
                 </div>

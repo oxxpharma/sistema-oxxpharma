@@ -1,23 +1,68 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../lib/api';
 import { formatCurrency } from '../../lib/utils';
-import { MapPin, Loader2, Truck, CheckCircle2 } from 'lucide-react';
+import { MapPin, Loader2, Truck, CheckCircle2, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 const STORAGE_KEY = 'oxx_selected_shipping_v1';
+const SHIPPING_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
 
-export function loadSelectedShipping() {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch { return null; }
+export function formatCepMask(v) {
+  return String(v || '').replace(/\D/g, '').slice(0, 8).replace(/(\d{5})(\d)/, '$1-$2');
 }
-export function saveSelectedShipping(data) {
-  if (data) localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  else localStorage.removeItem(STORAGE_KEY);
+
+export function clearCheckoutLocalState() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem('oxx_coupon_v1');
+    localStorage.removeItem('oxx_pickup_v1');
+  } catch { /* noop */ }
+}
+
+export function loadSelectedShipping(expectedUserId = null) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== 'object') {
+      localStorage.removeItem(STORAGE_KEY);
+      return null;
+    }
+    // Descarta entradas legadas sem timestamp ou expiradas (> 24h)
+    if (!data.saved_at || (Date.now() - Number(data.saved_at)) > SHIPPING_TTL_MS) {
+      localStorage.removeItem(STORAGE_KEY);
+      return null;
+    }
+    // Descarta se pertence a outro usuário
+    if (expectedUserId && data.user_id && data.user_id !== expectedUserId) {
+      localStorage.removeItem(STORAGE_KEY);
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSelectedShipping(data, userId = null) {
+  try {
+    if (data) {
+      const payload = {
+        ...data,
+        user_id: userId ?? data.user_id ?? null,
+        saved_at: Date.now(),
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } else {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch { /* noop */ }
 }
 
 /**
  * Calculadora de frete reutilizável.
  * - Busca opções via /api/shipping/calculate
- * - Persiste a opção escolhida no localStorage (e via prop onSelect)
+ * - Persiste a opção escolhida no localStorage vinculada ao usuário e com validade de 24h
  * - Aceita `initialCep` e `readOnlyCep` (para uso no checkout quando o CEP vem do endereço)
  */
 export default function ShippingCalculator({
@@ -27,15 +72,19 @@ export default function ShippingCalculator({
   readOnlyCep = false,
   onSelect,
   autoCalculate = false,
+  userId = null,
 }) {
-  const [cep, setCep] = useState(initialCep || '');
+  const [cep, setCep] = useState(() => formatCepMask(initialCep || ''));
   const [options, setOptions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [selected, setSelected] = useState(() => loadSelectedShipping());
+  const [selected, setSelected] = useState(() => loadSelectedShipping(userId));
   const [lastCep, setLastCep] = useState('');
 
-  const maskCep = (v) => v.replace(/\D/g, '').slice(0, 8).replace(/(\d{5})(\d)/, '$1-$2');
+  useEffect(() => {
+    const masked = formatCepMask(initialCep || '');
+    setCep(masked);
+  }, [initialCep]);
 
   const calculate = async (cepTarget) => {
     const target = (cepTarget || cep || '').replace(/\D/g, '');
@@ -77,7 +126,7 @@ export default function ShippingCalculator({
       if (!selected && normalized.length) {
         const first = normalized[0];
         setSelected(first);
-        saveSelectedShipping({ ...first, cep: target });
+        saveSelectedShipping({ ...first, cep: target }, userId);
         onSelect && onSelect({ ...first, cep: target });
       }
     } catch (e) {
@@ -95,25 +144,58 @@ export default function ShippingCalculator({
   const pick = (opt) => {
     setSelected(opt);
     const payload = { ...opt, cep: lastCep || cep.replace(/\D/g, '') };
-    saveSelectedShipping(payload);
+    saveSelectedShipping(payload, userId);
     onSelect && onSelect(payload);
+  };
+
+  const clearCep = () => {
+    setCep('');
+    setOptions([]);
+    setSelected(null);
+    setLastCep('');
+    setError(null);
+    saveSelectedShipping(null);
+    onSelect && onSelect(null);
   };
 
   return (
     <div className="space-y-3" data-testid="shipping-calculator">
       {!readOnlyCep && (
         <div>
-          <label className="text-xs font-bold uppercase tracking-wider text-txt-secondary block mb-1.5 flex items-center gap-1.5"><MapPin className="w-3 h-3" /> Calcular frete</label>
+          <label htmlFor="shipping-cep-calc" className="text-xs font-bold uppercase tracking-wider text-txt-secondary block mb-1.5 flex items-center gap-1.5"><MapPin className="w-3 h-3" /> Calcular frete</label>
           <div className="flex gap-2">
-            <input
-              value={cep}
-              onChange={(e) => setCep(maskCep(e.target.value))}
-              onKeyDown={(e) => e.key === 'Enter' && calculate()}
-              placeholder="00000-000"
-              className="flex-1 px-3 py-2 border border-border rounded-lg text-sm font-mono focus:outline-none focus:border-brand-main"
-              data-testid="shipping-cep-input"
-            />
+            <div className="relative flex-1">
+              <input
+                id="shipping-cep-calc"
+                name="shipping_cep_calc"
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={9}
+                value={cep}
+                onChange={(e) => setCep(formatCepMask(e.target.value))}
+                onKeyDown={(e) => e.key === 'Enter' && calculate()}
+                placeholder="00000-000"
+                className="w-full px-3 pr-8 py-2 border border-border rounded-lg text-sm font-mono focus:outline-none focus:border-brand-main"
+                data-testid="shipping-cep-input"
+              />
+              {cep && (
+                <button
+                  type="button"
+                  onClick={clearCep}
+                  title="Limpar CEP"
+                  aria-label="Limpar CEP"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-txt-secondary hover:text-txt-primary p-0.5 rounded"
+                  data-testid="shipping-cep-clear"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
             <button
+              type="button"
               onClick={() => calculate()}
               disabled={loading}
               className="px-4 py-2 bg-brand-main text-white font-semibold text-sm rounded-lg hover:bg-brand-hover disabled:opacity-50"

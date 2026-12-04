@@ -22,7 +22,16 @@ export default function CartPage() {
   const navigate = useNavigate();
   const [updating, setUpdating] = useState(null);
   const settings = useSiteSettings();
-  const [selectedShipping, setSelectedShipping] = useState(() => loadSelectedShipping());
+  const [selectedShipping, setSelectedShipping] = useState(() => loadSelectedShipping(user?.user_id || null));
+
+  // Descarta frete salvo se pertencer a outro usuário após carregamento da sessão
+  useEffect(() => {
+    const validated = loadSelectedShipping(user?.user_id || null);
+    if (!validated && selectedShipping) {
+      setSelectedShipping(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.user_id]);
 
   // Iter 47: opcao "Retirar no local" (estado compartilhado com Checkout via localStorage)
   const pickupCfg = settings?.pickup;
@@ -369,6 +378,7 @@ export default function CartPage() {
                     items={cart.items}
                     subtotal={subtotal}
                     initialCep={selectedShipping?.cep || ''}
+                    userId={user?.user_id || null}
                     onSelect={(opt) => setSelectedShipping(opt)}
                   />
                 </div>

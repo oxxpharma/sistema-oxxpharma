@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api } from '../lib/api';
+import { clearCheckoutLocalState } from '../components/store/ShippingCalculator';
 
 const AuthContext = createContext(null);
 
@@ -40,6 +41,7 @@ export function AuthProvider({ children }) {
       return u;
     } catch {
       localStorage.removeItem('token');
+      clearCheckoutLocalState();
       setUser(null);
       return null;
     } finally {
@@ -55,6 +57,7 @@ export function AuthProvider({ children }) {
     if (data.requires_2fa) {
       return { requires_2fa: true, pending_token: data.pending_token, email_masked: data.email_masked, role: data.role, email };
     }
+    clearCheckoutLocalState();
     localStorage.setItem('token', data.token);
     sessionStorage.removeItem(IMPERSONATE_KEY);
     setImpersonating(false);
@@ -65,6 +68,7 @@ export function AuthProvider({ children }) {
 
   const verify2FA = async ({ email, code, pending_token }) => {
     const data = await api.post('/api/auth/2fa/verify', { email, code, pending_token });
+    clearCheckoutLocalState();
     localStorage.setItem('token', data.token);
     if (data.trusted_device_token) {
       localStorage.setItem('oxx_trusted_device', data.trusted_device_token);
@@ -79,6 +83,7 @@ export function AuthProvider({ children }) {
 
   const register = async (payload) => {
     const data = await api.post('/api/auth/register', payload);
+    clearCheckoutLocalState();
     localStorage.setItem('token', data.token);
     setUser(data.user);
     return data.user;
@@ -87,6 +92,7 @@ export function AuthProvider({ children }) {
   const logout = async () => {
     try { await api.post('/api/auth/logout'); } catch {}
     localStorage.removeItem('token');
+    clearCheckoutLocalState();
     // NOTA: NAO removemos oxx_trusted_device — ele identifica o dispositivo, nao a sessao.
     // O usuario mantem "dispositivo confiavel" por 7 dias mesmo apos logout.
     sessionStorage.removeItem(IMPERSONATE_KEY);
@@ -99,6 +105,7 @@ export function AuthProvider({ children }) {
   const startImpersonation = async (targetUserId) => {
     const originalToken = localStorage.getItem('token');
     const data = await api.post(`/api/admin/users/${targetUserId}/impersonate`);
+    clearCheckoutLocalState();
     sessionStorage.setItem(IMPERSONATE_KEY, originalToken);
     localStorage.setItem('token', data.token);
     setImpersonating(true);
@@ -110,6 +117,7 @@ export function AuthProvider({ children }) {
   // Termina impersonation: restaura o token original
   const stopImpersonation = async () => {
     try { await api.post('/api/auth/impersonate/stop'); } catch {}
+    clearCheckoutLocalState();
     const orig = sessionStorage.getItem(IMPERSONATE_KEY);
     if (orig) {
       localStorage.setItem('token', orig);
