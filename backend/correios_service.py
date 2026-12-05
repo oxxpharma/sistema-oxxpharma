@@ -68,10 +68,12 @@ DEFAULT_CONFIG = {
 
     # Retirada no Local
     "pickup_enabled": True,
-    "pickup_address": "",
-    "pickup_phone": "",
-    "pickup_hours": "",
+    "pickup_address": "Rua Neo Alves Martins, 3177. Zona 01. Maringá/PR. CEP 87013-060",
+    "pickup_phone": "(44) 99766-2565",
+    "pickup_hours": "Seg-Sex 08h-18h / Sáb 08h-12h",
     "pickup_instructions": "",
+    "pickup_restrict_by_cep": True,
+    "pickup_allowed_cep_ranges": "87000-000 a 87199-999",
 }
 
 # In-Memory Bearer Token Cache: { token, expiresAt_ms, key }
@@ -88,6 +90,62 @@ def _gen_id(prefix: str = "tnot_") -> str:
 
 def _normalize_cep(cep: str) -> str:
     return "".join(c for c in (cep or "") if c.isdigit())
+
+
+def is_cep_eligible_for_pickup(cep: Optional[str], cfg: Dict[str, Any]) -> Tuple[bool, str]:
+    """Verifica se o CEP informado e elegivel para Retirada no Local.
+
+    Suporta faixas e prefixos em `pickup_allowed_cep_ranges` (separados por virgula,
+    ponto-e-virgula ou quebra de linha), por exemplo:
+      - "87000-000 a 87199-999"
+      - "87000000-87199999"
+      - "870, 871"
+    Se `pickup_allowed_cep_ranges` estiver vazio, usa o prefixo de 3 digitos do CEP de origem.
+    """
+    if not (cfg.get("pickup_enabled") and cfg.get("shipping_enable_pickup", True)):
+        return False, "A opção de retirada no local está desativada no momento."
+
+    if not cfg.get("pickup_restrict_by_cep", True):
+        return True, "Retirada no local liberada para todos os CEPs."
+
+    cep_digits = _normalize_cep(cep or "")
+    if len(cep_digits) != 8:
+        return False, "Informe seu CEP completo (8 dígitos) para verificar a disponibilidade de retirada no local."
+
+    cep_int = int(cep_digits)
+    raw_rules = str(cfg.get("pickup_allowed_cep_ranges") or "").strip()
+
+    # Fallback: se nao ha faixa configurada, usa os 3 primeiros digitos do CEP de origem (mesma cidade)
+    if not raw_rules:
+        origin_digits = _normalize_cep(cfg.get("shipping_origin_cep") or cfg.get("correios_origin_cep") or cfg.get("pickup_zip") or "87033370")
+        if len(origin_digits) >= 3:
+            raw_rules = origin_digits[:3]
+        else:
+            return True, "Retirada no local disponível."
+
+    import re as _re
+    tokens = [t.strip() for t in _re.split(r"[,;\n]+", raw_rules) if t.strip()]
+    for token in tokens:
+        # 1) Faixa completa: "87000-000 a 87199-999" / "87000-000 - 87199-999" / "87000000-87199999"
+        m = _re.search(r"(\d{5}-?\d{3})\s*(?:a|ate|até|to|-|–)\s*(\d{5}-?\d{3})", token, flags=_re.IGNORECASE)
+        if m:
+            start_d = _normalize_cep(m.group(1))
+            end_d = _normalize_cep(m.group(2))
+            if len(start_d) == 8 and len(end_d) == 8:
+                lo, hi = min(int(start_d), int(end_d)), max(int(start_d), int(end_d))
+                if lo <= cep_int <= hi:
+                    return True, "Retirada no local disponível para a sua região!"
+            continue
+
+        # 2) Prefixo (2 a 8 digitos, ex: "870", "871", "87013", "87013-060")
+        pref = _normalize_cep(token)
+        if 2 <= len(pref) <= 8 and cep_digits.startswith(pref):
+            return True, "Retirada no local disponível para a sua região!"
+
+    return (
+        False,
+        "A retirada no local está disponível apenas para CEPs próximos à nossa loja física. Para o seu CEP, selecione uma opção de entrega.",
+    )
 
 
 def _api_base(env: str) -> str:

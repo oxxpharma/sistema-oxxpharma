@@ -71,6 +71,8 @@ export default function ShippingCalculator({
   initialCep = '',
   readOnlyCep = false,
   onSelect,
+  onCepChange,
+  onCalculated,
   autoCalculate = false,
   userId = null,
 }) {
@@ -116,6 +118,13 @@ export default function ShippingCalculator({
       }));
       setOptions(normalized);
       setLastCep(target);
+      onCepChange && onCepChange(target);
+      onCalculated && onCalculated({
+        cep: target,
+        options: normalized,
+        pickupEligible: typeof r.pickup_eligible === 'boolean' ? r.pickup_eligible : undefined,
+        pickupReason: r.pickup_reason || '',
+      });
       // Se tinha seleção antiga, revalida (o id ainda existe?)
       if (selected && !normalized.find(o => o.id === selected.id)) {
         setSelected(null);
@@ -155,6 +164,7 @@ export default function ShippingCalculator({
     setLastCep('');
     setError(null);
     saveSelectedShipping(null);
+    onCepChange && onCepChange('');
     onSelect && onSelect(null);
   };
 
@@ -175,7 +185,11 @@ export default function ShippingCalculator({
                 spellCheck={false}
                 maxLength={9}
                 value={cep}
-                onChange={(e) => setCep(formatCepMask(e.target.value))}
+                onChange={(e) => {
+                  const formatted = formatCepMask(e.target.value);
+                  setCep(formatted);
+                  onCepChange && onCepChange(formatted.replace(/\D/g, ''));
+                }}
                 onKeyDown={(e) => e.key === 'Enter' && calculate()}
                 placeholder="00000-000"
                 className="w-full px-3 pr-8 py-2 border border-border rounded-lg text-sm font-mono focus:outline-none focus:border-brand-main"

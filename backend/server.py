@@ -448,6 +448,7 @@ class CheckoutData(BaseModel):
     shipping_delivery_days: Optional[int] = None
     voucher_amount: Optional[float] = None  # Iter 36: usa saldo de voucher pre-pago (parcial ou total)
     pickup: Optional[bool] = False  # Iter 47: cliente quer retirar no local (zera frete, usa endereco da loja)
+    customer_cep: Optional[str] = None  # CEP do cliente para validar proximidade na retirada no local
     # Iter 66 (Convenio): aceite digital exigido por lei para desconto em folha
     payroll_accepted: Optional[bool] = False
     payroll_terms_version: Optional[str] = "v1"
@@ -2578,12 +2579,39 @@ async def checkout(request: Request, data: CheckoutData, user: dict = Depends(ge
         addr: Dict = {}
         if is_pickup:
             cfg = await correios_service.get_config(db)
+            if not (cfg.get("pickup_enabled") and cfg.get("shipping_enable_pickup", True)):
+                raise HTTPException(status_code=400, detail="A opção de retirada no local está desativada.")
+
+            # Valida proximidade pelo CEP real do cliente quando restricao estiver ativa
+            client_cep_for_pickup = ""
+            if getattr(data, "customer_cep", None):
+                client_cep_for_pickup = re.sub(r"\D", "", str(data.customer_cep or ""))
+            if len(client_cep_for_pickup) != 8 and data.address_id and data.address_id != "pickup":
+                sel_a = next((a for a in (user.get("addresses") or []) if a.get("address_id") == data.address_id), None)
+                if sel_a:
+                    client_cep_for_pickup = re.sub(r"\D", "", str(sel_a.get("zip_code") or ""))
+            if len(client_cep_for_pickup) != 8:
+                u_addrs = user.get("addresses") or []
+                def_a = next((a for a in u_addrs if a.get("is_default") and len(re.sub(r"\D", "", str(a.get("zip_code") or ""))) == 8), None)
+                if not def_a:
+                    def_a = next((a for a in u_addrs if len(re.sub(r"\D", "", str(a.get("zip_code") or ""))) == 8), None)
+                if def_a:
+                    client_cep_for_pickup = re.sub(r"\D", "", str(def_a.get("zip_code") or ""))
+            if len(client_cep_for_pickup) != 8:
+                client_cep_for_pickup = re.sub(r"\D", "", str(user.get("zip_code") or user.get("cep") or ""))
+
+            if cfg.get("pickup_restrict_by_cep", True):
+                p_ok, p_reason = correios_service.is_cep_eligible_for_pickup(client_cep_for_pickup, cfg)
+                if not p_ok:
+                    raise HTTPException(status_code=400, detail=p_reason)
+
             pickup_addr = (cfg.get("pickup_address") or "Rua Neo Alves Martins, 3177. Zona 01. Maringá/Pr. CEP 87013-060").strip()
             pickup_snapshot = {
                 "address": pickup_addr,
                 "phone": cfg.get("pickup_phone") or "(44) 99766-2565",
                 "hours": cfg.get("pickup_hours") or "Seg-Sex 08h-18h / Sáb 08h-12h",
                 "instructions": cfg.get("pickup_instructions") or "",
+                "customer_cep": f"{client_cep_for_pickup[:5]}-{client_cep_for_pickup[5:]}" if len(client_cep_for_pickup) == 8 else None,
             }
             # Endereco do pedido vira o da loja (mantem mesma estrutura para compat)
             addr = {
@@ -9976,6 +10004,16 @@ async def public_calculate_shipping(request: Request):
     if not result.get("options"):
         result["options"] = []
 
+    # Verifica elegibilidade de Retirada no Local para o CEP informado
+    try:
+        ship_cfg = await correios_service.get_config(db)
+        p_ok, p_reason = correios_service.is_cep_eligible_for_pickup(cep, ship_cfg)
+        result["pickup_eligible"] = p_ok
+        result["pickup_reason"] = p_reason
+    except Exception:
+        result["pickup_eligible"] = False
+        result["pickup_reason"] = ""
+
     return result
 
 
@@ -10122,7 +10160,13 @@ async def admin_shipping_test_freight(request: Request, user: dict = Depends(req
     if not cep:
         raise HTTPException(status_code=400, detail="CEP de destino é obrigatório")
     items = body.get("items") or [{"weight": float(body.get("weight") or 0.5), "quantity": 1}]
-    return await correios_service.calculate_freight(request.app.db, cep, items)
+    res = await correios_service.calculate_freight(request.app.db, cep, items)
+    if isinstance(res, dict):
+        ship_cfg = await correios_service.get_config(request.app.db)
+        p_ok, p_reason = correios_service.is_cep_eligible_for_pickup(cep, ship_cfg)
+        res["pickup_eligible"] = p_ok
+        res["pickup_reason"] = p_reason
+    return res
 
 
 @app.post("/api/admin/shipping/sync-tracking")
@@ -10542,11 +10586,14 @@ async def public_site_settings(request: Request):
     # Iter 47: expor configuracao da Retirada no Local pro frontend (carrinho/checkout)
     cfg = await correios_service.get_config(request.app.db)
     out["pickup"] = {
-        "enabled": bool(cfg.get("pickup_enabled")),
+        "enabled": bool(cfg.get("pickup_enabled") and cfg.get("shipping_enable_pickup", True)),
         "address": cfg.get("pickup_address") or "",
         "phone": cfg.get("pickup_phone") or "",
         "hours": cfg.get("pickup_hours") or "",
         "instructions": cfg.get("pickup_instructions") or "",
+        "restrict_by_cep": bool(cfg.get("pickup_restrict_by_cep", True)),
+        "allowed_cep_ranges": cfg.get("pickup_allowed_cep_ranges") or "87000-000 a 87199-999",
+        "origin_cep": cfg.get("shipping_origin_cep") or cfg.get("correios_origin_cep") or "87033-370",
     }
     # Iter 61: expoe config publica do WhatsApp de vendas
     try:

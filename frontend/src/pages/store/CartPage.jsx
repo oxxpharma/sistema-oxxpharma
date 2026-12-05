@@ -11,6 +11,7 @@ import { useSiteSettings } from '../../hooks/useSiteSettings';
 import ShippingCalculator, { loadSelectedShipping, saveSelectedShipping } from '../../components/store/ShippingCalculator';
 import FreeShippingProgress from '../../components/store/FreeShippingProgress';
 import { evaluateFreeShipping } from '../../lib/freeShipping';
+import { isCepEligibleForPickup } from '../../lib/pickupEligibility';
 import { canSeeProductPoints, formatPointsLabel } from '../../lib/pointsVisibility';
 
 const COUPON_KEY = 'oxx_coupon_v1';
@@ -35,14 +36,18 @@ export default function CartPage() {
 
   // Iter 47: opcao "Retirar no local" (estado compartilhado com Checkout via localStorage)
   const pickupCfg = settings?.pickup;
+  const [cartCep, setCartCep] = useState(() => selectedShipping?.cep || '');
   const [pickup, setPickup] = useState(() => localStorage.getItem(PICKUP_KEY) === '1');
+  const canPickup = isCepEligibleForPickup(cartCep || selectedShipping?.cep || '', pickupCfg);
   useEffect(() => {
     localStorage.setItem(PICKUP_KEY, pickup ? '1' : '0');
   }, [pickup]);
-  // Se o admin desligou pickup enquanto o usuario tinha marcado, limpa
+  // Se o admin desligou pickup ou o CEP não é elegível para retirada, limpa automaticamente
   useEffect(() => {
-    if (pickupCfg && !pickupCfg.enabled && pickup) setPickup(false);
-  }, [pickupCfg?.enabled]);  // eslint-disable-line
+    if (pickupCfg && (!pickupCfg.enabled || !canPickup) && pickup) {
+      setPickup(false);
+    }
+  }, [pickupCfg, canPickup, pickup]);
 
   // Cupom
   const [couponInput, setCouponInput] = useState('');
@@ -334,9 +339,26 @@ export default function CartPage() {
                 );
               })()}
 
-              {/* Iter 47: Toggle Retirada no local */}
-              {pickupCfg?.enabled && (
-                <div className={`pt-3 pb-3 border-t border-border ${pickup ? '' : ''}`}>
+              {/* Calculadora de frete (cliente informa o CEP primeiro; se próximo à loja, libera retirada) */}
+              {!pickup && !isFreeShippingByRule && subtotal > 0 && (
+                <div className="pt-3 pb-3 border-t border-border">
+                  <ShippingCalculator
+                    items={cart.items}
+                    subtotal={subtotal}
+                    initialCep={cartCep || selectedShipping?.cep || ''}
+                    userId={user?.user_id || null}
+                    onCepChange={(digits) => setCartCep(digits)}
+                    onCalculated={(info) => {
+                      if (info?.cep) setCartCep(info.cep);
+                    }}
+                    onSelect={(opt) => setSelectedShipping(opt)}
+                  />
+                </div>
+              )}
+
+              {/* Iter 47: Toggle Retirada no local — exibido APENAS para CEPs elegíveis (ou se restrição desligada) */}
+              {canPickup && (
+                <div className="pt-3 pb-3 border-t border-border">
                   <button
                     type="button"
                     onClick={() => setPickup(!pickup)}
@@ -345,9 +367,13 @@ export default function CartPage() {
                   >
                     <Store className={`w-6 h-6 shrink-0 mt-0.5 ${pickup ? 'text-orange-600' : 'text-txt-secondary'}`} />
                     <div className="flex-1">
-                      <div className="font-bold text-sm flex items-center gap-2">
+                      <div className="font-bold text-sm flex items-center gap-2 flex-wrap">
                         🏬 Quero retirar no local
-                        {pickup && <span className="text-[10px] uppercase font-black bg-orange-600 text-white px-1.5 py-0.5 rounded">selecionado · frete grátis</span>}
+                        {pickup ? (
+                          <span className="text-[10px] uppercase font-black bg-orange-600 text-white px-1.5 py-0.5 rounded">selecionado · frete grátis</span>
+                        ) : (
+                          <span className="text-[10px] uppercase font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">disponível p/ seu CEP · grátis</span>
+                        )}
                       </div>
                       <div className="text-xs text-txt-secondary mt-0.5">Sem custo de envio. Você retira na loja.</div>
                     </div>
@@ -368,19 +394,6 @@ export default function CartPage() {
                       </div>
                     </div>
                   )}
-                </div>
-              )}
-
-              {/* Calculadora de frete */}
-              {!pickup && !isFreeShippingByRule && subtotal > 0 && (
-                <div className="pt-3 pb-3 border-t border-border">
-                  <ShippingCalculator
-                    items={cart.items}
-                    subtotal={subtotal}
-                    initialCep={selectedShipping?.cep || ''}
-                    userId={user?.user_id || null}
-                    onSelect={(opt) => setSelectedShipping(opt)}
-                  />
                 </div>
               )}
 

@@ -13,6 +13,7 @@ import { useSiteSettings } from '../../hooks/useSiteSettings';
 import ShippingCalculator, { loadSelectedShipping, saveSelectedShipping } from '../../components/store/ShippingCalculator';
 import FreeShippingProgress from '../../components/store/FreeShippingProgress';
 import { evaluateFreeShipping } from '../../lib/freeShipping';
+import { isCepEligibleForPickup, normalizeCepDigits } from '../../lib/pickupEligibility';
 import PayrollAcceptanceModal from '../../components/convenio/PayrollAcceptanceModal';
 
 const emptyAddr = { label: 'Casa', street: '', number: '', complement: '', neighborhood: '', city: '', state: 'SP', zip_code: '', is_default: true };
@@ -209,6 +210,7 @@ export default function CheckoutPage() {
         } : undefined,
         voucher_amount: voucherToUse > 0 ? Number(voucherToUse.toFixed(2)) : undefined,
         pickup: pickup || undefined,
+        customer_cep: effectiveCustomerCep || undefined,
         shipping_price: pickup ? 0 : (selectedShipping?.free_shipping ? 0 : (selectedShipping ? Number(selectedShipping.price) : undefined)),
         shipping_service_name: pickup ? 'Retirada no Local' : selectedShipping?.name,
         shipping_carrier: pickup ? 'Local' : selectedShipping?.carrier,
@@ -360,13 +362,32 @@ export default function CheckoutPage() {
   const selectedAddrObj = addresses.find(a => a.address_id === selectedAddr);
   const selectedAddrCep = selectedAddrObj?.zip_code || '';
 
+  // CEP efetivo do cliente para validar elegibilidade de Retirada no Local
+  const effectiveCustomerCep = (() => {
+    const fromSelected = normalizeCepDigits(selectedAddrCep);
+    if (fromSelected.length === 8) return fromSelected;
+    const fromNewForm = normalizeCepDigits(newAddr?.zip_code);
+    if (fromNewForm.length === 8) return fromNewForm;
+    const fromCartShip = normalizeCepDigits(selectedShipping?.cep);
+    if (fromCartShip.length === 8) return fromCartShip;
+    return '';
+  })();
+  const canPickup = isCepEligibleForPickup(effectiveCustomerCep, pickupCfg);
+
+  // Desmarca retirada automaticamente se o endereço/CEP do cliente não for próximo à loja
+  useEffect(() => {
+    if (!loading && pickupCfg && pickup && !canPickup) {
+      setPickup(false);
+    }
+  }, [loading, pickupCfg, pickup, canPickup]);
+
   // Iter 45: GARANTIA de CPF e CEP - exigidos antes do checkout
   const userCpfDigits = (user?.cpf_digits || (user?.cpf || '').replace(/\D/g, '') || '');
   const hasCpf = userCpfDigits.length >= 11;
   const selectedAddrZipDigits = (selectedAddrObj?.zip_code || '').replace(/\D/g, '');
   const hasValidCep = selectedAddrZipDigits.length === 8;
-  // Iter 47: pickup nao exige endereco selecionado (usa endereco da loja)
-  const canCheckout = hasCpf && (pickup || (hasValidCep && selectedAddr));
+  // Iter 47: pickup so e valido quando canPickup for true
+  const canCheckout = hasCpf && ((pickup && canPickup) || (hasValidCep && selectedAddr));
 
   if (loading) return <div className="p-10 text-center"><Loader2 className="w-8 h-8 animate-spin inline text-brand-main" /></div>;
 
@@ -402,8 +423,8 @@ export default function CheckoutPage() {
 
       <div className="grid lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
-          {/* Iter 47: Toggle Retirada no Local */}
-          {pickupCfg?.enabled && (
+          {/* Iter 47: Toggle Retirada no Local — exibido APENAS para CEPs próximos à loja */}
+          {canPickup && (
             <section className="bg-white rounded-xl border-2 border-orange-200 p-5" data-testid="checkout-pickup-section">
               <button
                 type="button"
@@ -413,9 +434,13 @@ export default function CheckoutPage() {
               >
                 <Store className={`w-6 h-6 shrink-0 mt-0.5 ${pickup ? 'text-orange-600' : 'text-txt-secondary'}`} />
                 <div className="flex-1">
-                  <div className="font-bold text-sm flex items-center gap-2">
+                  <div className="font-bold text-sm flex items-center gap-2 flex-wrap">
                     🏬 Quero retirar no local
-                    {pickup && <span className="text-[10px] uppercase font-black bg-orange-600 text-white px-1.5 py-0.5 rounded">selecionado · frete grátis</span>}
+                    {pickup ? (
+                      <span className="text-[10px] uppercase font-black bg-orange-600 text-white px-1.5 py-0.5 rounded">selecionado · frete grátis</span>
+                    ) : (
+                      <span className="text-[10px] uppercase font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">disponível p/ sua região · grátis</span>
+                    )}
                   </div>
                   <div className="text-xs text-txt-secondary mt-0.5">Sem custo de envio. Você retira o pedido na loja.</div>
                 </div>

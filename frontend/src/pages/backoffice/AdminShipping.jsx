@@ -494,6 +494,114 @@ export default function AdminShipping() {
           </label>
         </div>
 
+        {cfg.shipping_enable_pickup && (
+          <div className="pt-4 border-t border-slate-200 space-y-4" data-testid="pickup-config-panel">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">🏬 Configuração de Retirada no Local &amp; Restrição por CEP</h3>
+                <p className="text-xs text-slate-500">
+                  Evita que clientes de cidades distantes escolham retirada na loja por engano.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer bg-orange-50 border border-orange-200 px-3 py-1.5 rounded-lg">
+                <input
+                  type="checkbox"
+                  checked={cfg.pickup_restrict_by_cep !== false}
+                  onChange={(e) => setField('pickup_restrict_by_cep', e.target.checked)}
+                  className="accent-orange-600 w-4 h-4"
+                  data-testid="toggle-pickup-restrict-cep"
+                />
+                Restringir retirada por proximidade (CEP)
+              </label>
+            </div>
+
+            {cfg.pickup_restrict_by_cep !== false && (
+              <div className="bg-orange-50/60 border border-orange-200 rounded-xl p-4 space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Faixas ou prefixos de CEP permitidos para retirada:
+                  </label>
+                  <input
+                    type="text"
+                    value={cfg.pickup_allowed_cep_ranges ?? '87000-000 a 87199-999'}
+                    onChange={(e) => setField('pickup_allowed_cep_ranges', e.target.value)}
+                    placeholder="Ex: 87000-000 a 87199-999 ou 870, 871"
+                    className="w-full px-3.5 py-2 bg-white border border-orange-300 rounded-xl text-sm font-mono font-semibold text-slate-800 focus:ring-2 focus:ring-orange-500 outline-none"
+                    data-testid="input-pickup-cep-ranges"
+                  />
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Aceita faixas completas (ex: <code>87000-000 a 87199-999</code>) ou prefixos separados por vírgula (ex: <code>870, 871</code>). A opção de retirada só aparecerá para clientes cujo CEP esteja dentro dessas faixas.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-600 mr-1">Atalhos:</span>
+                  {[
+                    { label: 'Somente Maringá (870xx)', val: '87000-000 a 87099-999' },
+                    { label: 'Maringá + Região Metropolitana (870xx–871xx)', val: '87000-000 a 87199-999' },
+                    { label: 'Noroeste do PR (870xx–879xx)', val: '87000-000 a 87999-999' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setField('pickup_allowed_cep_ranges', preset.val)}
+                      className={`text-[11px] px-2.5 py-1 rounded-lg border font-semibold transition ${
+                        (cfg.pickup_allowed_cep_ranges || '').trim() === preset.val
+                          ? 'bg-orange-600 text-white border-orange-700'
+                          : 'bg-white text-slate-700 border-orange-200 hover:bg-orange-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1">Endereço da loja para retirada:</label>
+                <input
+                  type="text"
+                  value={cfg.pickup_address || ''}
+                  onChange={(e) => setField('pickup_address', e.target.value)}
+                  placeholder="Rua Neo Alves Martins, 3177. Zona 01. Maringá/PR. CEP 87013-060"
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-orange-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Telefone / WhatsApp da loja:</label>
+                <input
+                  type="text"
+                  value={cfg.pickup_phone || ''}
+                  onChange={(e) => setField('pickup_phone', e.target.value)}
+                  placeholder="(44) 99766-2565"
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-orange-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Horário de atendimento:</label>
+                <input
+                  type="text"
+                  value={cfg.pickup_hours || ''}
+                  onChange={(e) => setField('pickup_hours', e.target.value)}
+                  placeholder="Seg-Sex 08h-18h / Sáb 08h-12h"
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-orange-500 outline-none"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1">Instruções adicionais (opcional):</label>
+                <input
+                  type="text"
+                  value={cfg.pickup_instructions || ''}
+                  onChange={(e) => setField('pickup_instructions', e.target.value)}
+                  placeholder="Ex: Aguardar confirmação de pedido pronto para retirada."
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:bg-white focus:ring-2 focus:ring-orange-500 outline-none"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
         {cfg.shipping_enable_melhorenvio && (
           <div className="pt-2">
             <label className="block text-xs font-bold text-slate-700 mb-1">Token Melhor Envio:</label>
@@ -534,8 +642,19 @@ export default function AdminShipping() {
 
         {freightResult && (
           <div className="mt-3 bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3" data-testid="card-freight-result">
-            <div className="text-xs font-bold text-slate-700">
-              Opções retornadas ({freightResult.options?.length || 0}) — Pacote {freightResult.package?.weight_kg}kg ({freightResult.package?.length_cm}x{freightResult.package?.width_cm}x{freightResult.package?.height_cm}cm):
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="text-xs font-bold text-slate-700">
+                Opções retornadas ({freightResult.options?.length || 0}) — Pacote {freightResult.package?.weight_kg}kg ({freightResult.package?.length_cm}x{freightResult.package?.width_cm}x{freightResult.package?.height_cm}cm):
+              </div>
+              {typeof freightResult.pickup_eligible === 'boolean' && (
+                <span className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full border ${
+                  freightResult.pickup_eligible
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                }`} data-testid="test-freight-pickup-badge">
+                  {freightResult.pickup_eligible ? '🏬 Retirada no Local: Liberada para este CEP' : '🚫 Retirada no Local: Bloqueada (CEP distante)'}
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {freightResult.options?.map((opt, i) => (
