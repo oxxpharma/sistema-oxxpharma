@@ -49,6 +49,7 @@ import smart_search
 import discount_rules_service
 import abandoned_cart_routes
 import chat_routes
+import blog_routes
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -608,6 +609,7 @@ async def lifespan(app: FastAPI):
     await opery_service.ensure_indexes(app.db)
     await abandoned_cart_routes.ensure_indexes(app.db)
     await chat_routes.ensure_indexes(app.db)
+    await blog_routes.ensure_indexes(app.db)
     # Iter 62 (SEO): backfill de slugs em categorias/subcategorias que ainda nao tem
     try:
         async for c in app.db.categories.find({"$or": [{"slug": None}, {"slug": {"$exists": False}}, {"slug": ""}]}, {"_id": 0, "category_id": 1, "name": 1}):
@@ -1610,6 +1612,14 @@ async def public_sitemap_xml(request: Request):
             lines.append(_url(f"{origin}/subcategoria/{sc['slug']}", lastmod=sc.get("updated_at"), changefreq="weekly", priority="0.7"))
     async for p in db.products.find({"active": True}, {"_id": 0, "product_id": 1, "updated_at": 1}).limit(5000):
         lines.append(_url(f"{origin}/produto/{p['product_id']}", lastmod=p.get("updated_at"), changefreq="weekly", priority="0.6"))
+    # Blog & Artigos publicados (SEO Google)
+    lines.append(_url(f"{origin}/blog", changefreq="daily", priority="0.9"))
+    async for bc in db.blog_categories.find({"slug": {"$ne": None}}, {"_id": 0, "slug": 1, "updated_at": 1}):
+        if bc.get("slug"):
+            lines.append(_url(f"{origin}/blog/categoria/{bc['slug']}", lastmod=bc.get("updated_at"), changefreq="weekly", priority="0.7"))
+    async for bp in db.blog_posts.find({"status": "published", "noindex": {"$ne": True}, "slug": {"$ne": None}}, {"_id": 0, "slug": 1, "updated_at": 1, "published_at": 1}).limit(5000):
+        if bp.get("slug"):
+            lines.append(_url(f"{origin}/blog/{bp['slug']}", lastmod=bp.get("updated_at") or bp.get("published_at"), changefreq="weekly", priority="0.8"))
     lines.append("</urlset>")
     return Response(content="\n".join(lines), media_type="application/xml")
 
@@ -13551,6 +13561,12 @@ chat_routes.register_chat_routes(app, {
     "is_admin_level": _is_admin_level,
     "jwt_secret": JWT_SECRET,
     "jwt_algorithm": JWT_ALGORITHM,
+})
+
+blog_routes.register_blog_routes(app, {
+    "get_current_user": get_current_user,
+    "get_optional_user": get_optional_user,
+    "is_admin_level": _is_admin_level,
 })
 
 

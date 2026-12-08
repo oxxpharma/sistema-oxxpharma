@@ -31,6 +31,8 @@ import MyAccount from './pages/store/MyAccount';
 import MyPoints from './pages/store/MyPoints';
 import MyConsignmentCardPage from './pages/store/MyConsignmentCardPage';
 import SearchPage from './pages/store/SearchPage';
+import BlogHome from './pages/store/BlogHome';
+import BlogPostPage from './pages/store/BlogPostPage';
 import CompleteEmployeeRegistration from './pages/public/CompleteEmployeeRegistration';
 
 // Auth
@@ -109,6 +111,8 @@ const AdminCampaigns = React.lazy(() => import('./pages/backoffice/AdminCampaign
 const AdminAbandonedCarts = React.lazy(() => import('./pages/backoffice/AdminAbandonedCarts'));
 const AdminChatMonitor = React.lazy(() => import('./pages/backoffice/AdminChatMonitor'));
 const AgentChatWorkspace = React.lazy(() => import('./pages/chat/AgentChatWorkspace'));
+const AdminBlogList = React.lazy(() => import('./pages/backoffice/AdminBlogList'));
+const AdminBlogEditor = React.lazy(() => import('./pages/backoffice/AdminBlogEditor'));
 
 function Guard({ children, requireAuth = false, requireAdmin = false, requireCompanyAdmin = false, requirePropagandista = false, requireChatAgent = false }) {
   const { isAuthenticated, isAdmin, isChatAgent, loading, user } = useAuth();
@@ -163,6 +167,9 @@ function AppRoutes() {
         <Route path="/subcategoria/:slug" element={<SubcategoryPage />} />
         <Route path="/produtos" element={<SearchPage />} />
         <Route path="/buscar" element={<SearchPage />} />
+        <Route path="/blog" element={<BlogHome />} />
+        <Route path="/blog/categoria/:slug" element={<BlogHome />} />
+        <Route path="/blog/:slug" element={<BlogPostPage />} />
         <Route path="/carrinho" element={<CartPage />} />
         <Route path="/checkout" element={<Guard requireAuth><CheckoutPage /></Guard>} />
         <Route path="/pedido/:id" element={<Guard requireAuth><OrderDetails /></Guard>} />
@@ -244,6 +251,9 @@ function AppRoutes() {
         <Route path="perfis" element={<AdminRoles />} />
         <Route path="paginas" element={<AdminPagesList />} />
         <Route path="paginas/:id" element={<AdminPageEditor />} />
+        <Route path="blog" element={<AdminBlogList />} />
+        <Route path="blog/novo" element={<AdminBlogEditor />} />
+        <Route path="blog/:postId" element={<AdminBlogEditor />} />
         <Route path="saques" element={<AdminWithdrawals />} />
         <Route path="faturamento" element={<AdminInvoices />} />
         <Route path="emails" element={<AdminEmails />} />

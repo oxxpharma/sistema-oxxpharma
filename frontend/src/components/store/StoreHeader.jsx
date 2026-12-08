@@ -142,15 +142,22 @@ export default function StoreHeader() {
     : [
         { label: 'Protocolo Dr.Bactéria', url: '/p/protocolo-dr-bacteria' },
         { label: 'Óleos Ozonizados', url: '/categoria/oleos-ozonizados' },
+        { label: 'Blog', url: '/blog' },
         { label: 'Quem Somos', url: '/p/sobre' },
         { label: 'Contato', url: '/p/contato' },
       ];
 
-  const navItems = rawNavItems.map(item => {
+  const normalizedNav = rawNavItems.map(item => {
     if (!item?.url) return item;
     const normalizedUrl = item.url.replace(/^\/produtos\?(?:categoria|category)=([^&]+)$/, '/categoria/$1');
     return { ...item, url: normalizedUrl };
   });
+  const hasBlogNav = normalizedNav.some(
+    it => String(it?.url || '').trim().toLowerCase() === '/blog' || String(it?.label || '').trim().toLowerCase() === 'blog'
+  );
+  const navItems = hasBlogNav
+    ? normalizedNav
+    : [...normalizedNav, { label: 'Blog', url: '/blog' }];
 
   // Helper para verificar item ativo e mostrar barra laranja discreta
   const isItemActive = (url) => {

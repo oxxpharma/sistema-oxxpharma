@@ -5,7 +5,7 @@ import {
   Network, Award, FileText, Settings, Wallet, Receipt, Mail, Webhook, CreditCard,
   Star, Truck, Palette, FileEdit, Repeat, ChevronDown, Tag, Ticket, UserCheck, Send,
   GitMerge, Calculator, LayoutGrid, Shield, ShoppingCart, Zap, ShieldAlert, Database,
-  PanelLeftClose, PanelLeftOpen, Terminal, Percent, Headphones, MessageSquare,
+  PanelLeftClose, PanelLeftOpen, Terminal, Percent, Headphones, MessageSquare, Newspaper,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import BrandLogo from '../components/branding/BrandLogo';
@@ -74,6 +74,7 @@ const NAV_GROUPS = [
     key: 'conteudo',
     label: 'Conteúdo',
     items: [
+      { to: '/backoffice/blog', icon: Newspaper, label: 'Blog (Artigos)', testId: 'nav-blog', perm: 'editProducts' },
       { to: '/backoffice/aparencia', icon: Palette, label: 'Aparência', testId: 'nav-appearance', perm: 'integrations' },
       { to: '/backoffice/page-builder', icon: LayoutGrid, label: 'Page Builder', testId: 'nav-page-builder', perm: 'integrations' },
       { to: '/backoffice/paginas', icon: FileEdit, label: 'Páginas (CMS)', testId: 'nav-pages', perm: 'integrations' },
