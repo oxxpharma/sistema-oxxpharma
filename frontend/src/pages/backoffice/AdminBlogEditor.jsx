@@ -323,13 +323,13 @@ export default function AdminBlogEditor() {
         plainParts.push(stripTags(d.html));
         if (/<h[23]\b/i.test(d.html || '')) hasH2OrH3 = true;
       } else if (blk.type === 'columns') {
-        (d.columns || []).forEach(c => {
+        for (const c of (d.columns || [])) {
           plainParts.push(c.title || '', stripTags(c.html));
           if (c.image) {
             imageCount += 1;
             if (!c.image_alt?.trim()) hasImageWithoutAlt = true;
           }
-        });
+        }
       } else if (blk.type === 'image') {
         if (d.url) {
           imageCount += 1;
