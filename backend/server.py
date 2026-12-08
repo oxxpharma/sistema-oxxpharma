@@ -47,6 +47,8 @@ import pg_catalog_sync
 import image_optimizer
 import smart_search
 import discount_rules_service
+import abandoned_cart_routes
+import chat_routes
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -411,6 +413,10 @@ class ProductCreate(BaseModel):
     # Iter 68: Kits de Produtos (compostos por múltiplos SKUs e produtos da loja)
     is_kit: Optional[bool] = False
     kit_items: Optional[List[Dict[str, Any]]] = []
+    # Variações de produto (cor, tamanho, tipo, personalizado — cada uma com foto própria)
+    variation_type: Optional[str] = None          # 'cor' | 'tamanho' | 'tipo' | 'personalizado' | None
+    variation_type_label: Optional[str] = None    # Nome customizado (ex: 'Sabor', 'Volume')
+    variations: Optional[List[Dict[str, Any]]] = []
 
 
 ProductCreate.model_rebuild()
@@ -434,6 +440,7 @@ class CategoryCreate(BaseModel):
 class CartItemAdd(BaseModel):
     product_id: str
     quantity: int = 1
+    variation_id: Optional[str] = None
 
 class CheckoutData(BaseModel):
     address_id: str
@@ -599,6 +606,8 @@ async def lifespan(app: FastAPI):
     await igvd_service.ensure_indexes(app.db)
     await network_suppression_service.ensure_indexes(app.db)
     await opery_service.ensure_indexes(app.db)
+    await abandoned_cart_routes.ensure_indexes(app.db)
+    await chat_routes.ensure_indexes(app.db)
     # Iter 62 (SEO): backfill de slugs em categorias/subcategorias que ainda nao tem
     try:
         async for c in app.db.categories.find({"$or": [{"slug": None}, {"slug": {"$exists": False}}, {"slug": ""}]}, {"_id": 0, "category_id": 1, "name": 1}):
@@ -2307,10 +2316,114 @@ async def admin_reorder_products(request: Request, user: dict = Depends(require_
 
     raise HTTPException(status_code=400, detail="Lista de produtos para reordenar inválida")
 
+_VARIATION_TYPE_LABELS = {
+    "cor": "Cor",
+    "tamanho": "Tamanho",
+    "tipo": "Tipo",
+    "personalizado": "Personalizado",
+}
+
+
+def _normalize_product_variations(payload: dict) -> None:
+    vtype = (payload.get("variation_type") or "").strip().lower() or None
+    if vtype not in _VARIATION_TYPE_LABELS:
+        vtype = None
+    vtype_label = (payload.get("variation_type_label") or "").strip() or None
+    raw_vars = payload.get("variations") or []
+    clean_vars = []
+    if isinstance(raw_vars, list):
+        for v in raw_vars:
+            if not isinstance(v, dict):
+                continue
+            label = str(v.get("label") or "").strip()
+            if not label:
+                continue
+            vid = str(v.get("variation_id") or "").strip() or gen_id("var_")
+            price_val = None
+            if v.get("price") not in (None, ""):
+                try:
+                    pv = float(v["price"])
+                    if pv > 0:
+                        price_val = round(pv, 2)
+                except Exception:
+                    price_val = None
+            stock_val = None
+            if v.get("stock") not in (None, ""):
+                try:
+                    stock_val = max(0, int(v["stock"]))
+                except Exception:
+                    stock_val = None
+            clean_vars.append({
+                "variation_id": vid,
+                "label": label[:120],
+                "color_hex": str(v.get("color_hex") or "").strip() or None,
+                "image": str(v.get("image") or "").strip() or None,
+                "sku": str(v.get("sku") or "").strip() or None,
+                "price": price_val,
+                "stock": stock_val,
+                "active": bool(v.get("active", True)),
+            })
+    payload["variation_type"] = vtype if clean_vars else None
+    payload["variation_type_label"] = vtype_label if clean_vars else None
+    payload["variations"] = clean_vars
+
+
+def _resolve_product_variation(prod: dict, variation_id: Optional[str]) -> dict:
+    """Resolve detalhes da variação selecionada para um produto (compatível com produtos sem variação)."""
+    default_img = (prod.get("images") or [None])[0]
+    base = {
+        "variation": None,
+        "variation_id": None,
+        "variation_type": prod.get("variation_type"),
+        "variation_option": None,
+        "variation_label": None,
+        "image": default_img,
+        "sku": prod.get("sku"),
+        "price_override": None,
+        "stock_override": None,
+    }
+    if not variation_id:
+        return base
+    vars_list = prod.get("variations") or []
+    matched = next((v for v in vars_list if isinstance(v, dict) and v.get("variation_id") == variation_id), None)
+    if not matched:
+        return base
+    vtype = (prod.get("variation_type") or "").strip().lower()
+    type_title = (prod.get("variation_type_label") or "").strip() or _VARIATION_TYPE_LABELS.get(vtype, "Variação")
+    opt_label = matched.get("label") or ""
+    full_label = f"{type_title}: {opt_label}" if opt_label else None
+    price_override = None
+    if matched.get("price") not in (None, ""):
+        try:
+            pv = float(matched["price"])
+            if pv > 0:
+                price_override = round(pv, 2)
+        except Exception:
+            pass
+    stock_override = None
+    if matched.get("stock") not in (None, ""):
+        try:
+            stock_override = int(matched["stock"])
+        except Exception:
+            pass
+    return {
+        "variation": matched,
+        "variation_id": matched.get("variation_id"),
+        "variation_type": vtype or None,
+        "variation_option": opt_label or None,
+        "variation_label": full_label,
+        "image": matched.get("image") or default_img,
+        "sku": matched.get("sku") or prod.get("sku"),
+        "price_override": price_override,
+        "stock_override": stock_override,
+    }
+
+
 @app.post("/api/admin/products")
 async def create_product(request: Request, data: ProductCreate, user: dict = Depends(require_admin())):
     db = request.app.db
     payload = data.model_dump()
+    _normalize_product_variations(payload)
     payload["manage_stock"] = payload.get("manage_stock") if payload.get("manage_stock") is not None else True
     if payload.get("categories") and isinstance(payload["categories"], list) and len(payload["categories"]) > 0:
         first_cat = await db.categories.find_one({"category_id": payload["categories"][0]}, {"_id": 0, "name": 1})
@@ -2335,6 +2448,7 @@ async def create_product(request: Request, data: ProductCreate, user: dict = Dep
 async def update_product(request: Request, product_id: str, data: ProductCreate, user: dict = Depends(require_admin())):
     db = request.app.db
     update = data.model_dump()
+    _normalize_product_variations(update)
     update["manage_stock"] = update.get("manage_stock") if update.get("manage_stock") is not None else True
     if update.get("categories") and isinstance(update["categories"], list) and len(update["categories"]) > 0:
         first_cat = await db.categories.find_one({"category_id": update["categories"][0]}, {"_id": 0, "name": 1})
@@ -2424,15 +2538,24 @@ async def get_cart(request: Request, user: dict = Depends(get_current_user)):
     for item in items:
         prod = await db.products.find_one({"product_id": item["product_id"]}, {"_id": 0})
         if prod:
+            vinfo = _resolve_product_variation(prod, item.get("variation_id"))
             price_info = store_extras.effective_price(prod, user, tenant=_tenant)
-            price = float(price_info["price"])
+            price = float(vinfo["price_override"]) if vinfo["price_override"] is not None else float(price_info["price"])
             original = float(price_info["original_price"])
             # Iter 61: combo pricing (só no cart display; no checkout com cupom/voucher, combo é revalidado)
             combo = store_extras.combo_line_total(prod, item["quantity"], price, allowed=True)
             total = combo["line_total"] if combo["applied"] else round(price * item["quantity"], 2)
             subtotal += total
+            eff_stock = vinfo["stock_override"] if vinfo["stock_override"] is not None else prod.get("stock", 0)
+            vid = vinfo["variation_id"]
             enriched.append({
                 **item,
+                "variation_id": vid,
+                "variation_type": vinfo["variation_type"],
+                "variation_option": vinfo["variation_option"],
+                "variation_label": vinfo["variation_label"],
+                "variation_sku": vinfo["sku"] if vid else None,
+                "item_key": f"{prod['product_id']}::{vid}" if vid else prod["product_id"],
                 "name": prod["name"],
                 "price": combo["unit_from_combo"] if combo["applied"] else price,
                 "original_price": original,
@@ -2440,12 +2563,12 @@ async def get_cart(request: Request, user: dict = Depends(get_current_user)):
                 "tier_applied": price_info.get("applied_tier"),
                 "combo_applied": combo["applied"],
                 "combo_price": combo.get("combo_price"),
-                "image": (prod.get("images") or [None])[0],
+                "image": vinfo["image"],
                 "total": total,
-                "stock": prod.get("stock", 0),
+                "stock": eff_stock,
                 "manage_stock": prod.get("manage_stock", True),
                 "points_value": float(prod.get("points_value") or 0),
-                "sku": prod.get("sku"),
+                "sku": vinfo["sku"],
                 "ean": prod.get("ean"),
                 "is_kit": bool(prod.get("is_kit", False)),
                 "kit_items": prod.get("kit_items") or [],
@@ -2458,52 +2581,85 @@ async def add_to_cart(request: Request, data: CartItemAdd, user: dict = Depends(
     prod = await db.products.find_one({"product_id": data.product_id, "active": True}, {"_id": 0})
     if not prod:
         raise HTTPException(status_code=404, detail="Produto nao encontrado")
+    active_vars = [v for v in (prod.get("variations") or []) if isinstance(v, dict) and v.get("active", True)]
+    vid = (data.variation_id or "").strip() or None
+    if active_vars and not vid:
+        raise HTTPException(status_code=400, detail="Selecione uma variação do produto antes de adicionar ao carrinho")
+    vinfo = _resolve_product_variation(prod, vid)
+    if vid and not vinfo["variation"]:
+        raise HTTPException(status_code=400, detail="Variação selecionada não encontrada")
     manage_stock = prod.get("manage_stock", True)
-    if manage_stock and prod.get("stock", 0) < data.quantity:
+    eff_stock = vinfo["stock_override"] if vinfo["stock_override"] is not None else prod.get("stock", 0)
+    if manage_stock and eff_stock < data.quantity:
         raise HTTPException(status_code=400, detail="Estoque insuficiente")
     cart = await db.carts.find_one({"user_id": user["user_id"]})
+    new_entry = {"product_id": data.product_id, "quantity": data.quantity}
+    if vid:
+        new_entry["variation_id"] = vid
     if not cart:
-        await db.carts.insert_one({"user_id": user["user_id"], "items": [{"product_id": data.product_id, "quantity": data.quantity}], "updated_at": now_iso()})
+        await db.carts.insert_one({"user_id": user["user_id"], "items": [new_entry], "updated_at": now_iso()})
     else:
         items = cart.get("items", [])
         found = False
         for i in items:
-            if i["product_id"] == data.product_id:
+            if i["product_id"] == data.product_id and (i.get("variation_id") or None) == vid:
                 i["quantity"] += data.quantity
                 found = True
                 break
         if not found:
-            items.append({"product_id": data.product_id, "quantity": data.quantity})
+            items.append(new_entry)
         await db.carts.update_one({"user_id": user["user_id"]}, {"$set": {"items": items, "updated_at": now_iso()}})
     return await get_cart(request, user)
 
 @app.put("/api/cart/items/{product_id}")
-async def update_cart_item(request: Request, product_id: str, user: dict = Depends(get_current_user)):
+async def update_cart_item(
+    request: Request,
+    product_id: str,
+    variation_id: Optional[str] = Query(None),
+    user: dict = Depends(get_current_user),
+):
     db = request.app.db
     body = await request.json()
     qty = body.get("quantity", 1)
+    vid = (body.get("variation_id") or variation_id or "").strip() or None
     if qty <= 0:
-        return await remove_from_cart(request, product_id, user)
+        return await remove_from_cart(request, product_id, variation_id=vid, user=user)
     prod = await db.products.find_one({"product_id": product_id}, {"_id": 0})
     manage_stock = prod.get("manage_stock", True) if prod else True
-    if prod and manage_stock and qty > prod.get("stock", 0):
+    vinfo = _resolve_product_variation(prod, vid) if prod else {"stock_override": None}
+    eff_stock = vinfo["stock_override"] if vinfo["stock_override"] is not None else (prod.get("stock", 0) if prod else 0)
+    if prod and manage_stock and qty > eff_stock:
         raise HTTPException(status_code=400, detail="Estoque insuficiente")
     cart = await db.carts.find_one({"user_id": user["user_id"]})
     if cart:
         items = cart.get("items", [])
         for i in items:
-            if i["product_id"] == product_id:
+            if i["product_id"] == product_id and (vid is None or (i.get("variation_id") or None) == vid):
+                if vid is None and i.get("variation_id"):
+                    continue
                 i["quantity"] = qty
                 break
         await db.carts.update_one({"user_id": user["user_id"]}, {"$set": {"items": items, "updated_at": now_iso()}})
     return await get_cart(request, user)
 
 @app.delete("/api/cart/items/{product_id}")
-async def remove_from_cart(request: Request, product_id: str, user: dict = Depends(get_current_user)):
+async def remove_from_cart(
+    request: Request,
+    product_id: str,
+    variation_id: Optional[str] = Query(None),
+    user: dict = Depends(get_current_user),
+):
     db = request.app.db
+    vid = (variation_id or "").strip() or None
     cart = await db.carts.find_one({"user_id": user["user_id"]})
     if cart:
-        items = [i for i in cart.get("items", []) if i["product_id"] != product_id]
+        if vid:
+            items = [i for i in cart.get("items", []) if not (i["product_id"] == product_id and (i.get("variation_id") or None) == vid)]
+        else:
+            items = [i for i in cart.get("items", []) if not (i["product_id"] == product_id and not i.get("variation_id"))]
+            if len(items) == len(cart.get("items", [])):
+                # Fallback compatibilidade: se nao especificou variation_id, remove o produto inteiro
+                items = [i for i in cart.get("items", []) if i["product_id"] != product_id]
         await db.carts.update_one({"user_id": user["user_id"]}, {"$set": {"items": items, "updated_at": now_iso()}})
     return await get_cart(request, user)
 
@@ -2684,19 +2840,22 @@ async def checkout(request: Request, data: CheckoutData, user: dict = Depends(ge
             if qty <= 0:
                 continue
 
-            # Estoque seguro
+            # Estoque seguro (considera variação quando selecionada)
+            vinfo = _resolve_product_variation(prod, ci.get("variation_id"))
             manage_stock = prod.get("manage_stock", True)
-            if manage_stock and prod.get("stock") is not None:
-                current_stock = int(prod.get("stock") or 0)
+            eff_stock = vinfo["stock_override"] if vinfo["stock_override"] is not None else prod.get("stock")
+            if manage_stock and eff_stock is not None:
+                current_stock = int(eff_stock or 0)
                 if current_stock < qty:
-                    raise HTTPException(status_code=400, detail=f"Estoque insuficiente para o produto: {prod.get('name', pid)}")
+                    lbl_extra = f" ({vinfo['variation_label']})" if vinfo["variation_label"] else ""
+                    raise HTTPException(status_code=400, detail=f"Estoque insuficiente para o produto: {prod.get('name', pid)}{lbl_extra}")
             
-            # preco efetivo considerando pricing_tiers do usuario E override por tenant
+            # preco efetivo considerando pricing_tiers do usuario E override por tenant (ou preço da variação)
             try:
                 price_info = store_extras.effective_price(prod, user, tenant=_tenant)
-                price = float(price_info.get("price") or 0.0)
+                price = float(vinfo["price_override"]) if vinfo["price_override"] is not None else float(price_info.get("price") or 0.0)
             except Exception:
-                price = float(prod.get("discount_price") or prod.get("price") or 0.0)
+                price = float(vinfo["price_override"] or prod.get("discount_price") or prod.get("price") or 0.0)
                 price_info = {"price": price, "applied_tier": None}
 
             # Iter 66: desconto da empresa credenciada — respeitando max_units por pedido
@@ -2728,23 +2887,28 @@ async def checkout(request: Request, data: CheckoutData, user: dict = Depends(ge
             subtotal += total
             items.append({
                 "product_id": prod["product_id"],
+                "variation_id": vinfo["variation_id"],
+                "variation_type": vinfo["variation_type"],
+                "variation_option": vinfo["variation_option"],
+                "variation_label": vinfo["variation_label"],
+                "variation_sku": vinfo["sku"] if vinfo["variation_id"] else None,
                 "name": prod.get("name") or "Produto",
                 "price": unit,
                 "quantity": qty,
                 "total": total,
-                "image": (prod.get("images") or [None])[0],
+                "image": vinfo["image"],
                 "points_value": float(prod.get("points_value") or 0),
                 "tier_applied": price_info.get("applied_tier"),
                 "combo_applied": bool(combo.get("applied")),
                 "combo_price": combo.get("combo_price"),
-                "sku": prod.get("sku"),
+                "sku": vinfo["sku"],
                 "ean": prod.get("ean"),
                 "is_kit": bool(prod.get("is_kit", False)),
                 "kit_items": prod.get("kit_items") or [],
                 "manage_stock": manage_stock,
             })
             if manage_stock:
-                stock_to_decrement.append((prod["product_id"], qty))
+                stock_to_decrement.append((prod["product_id"], qty, vinfo["variation_id"], vinfo["stock_override"] is not None))
 
         if not items:
             raise HTTPException(status_code=400, detail="Nenhum produto valido")
@@ -2811,12 +2975,24 @@ async def checkout(request: Request, data: CheckoutData, user: dict = Depends(ge
         if shipping is None:
             shipping = 0.0  # Em ultimo caso, evita cobrar valor fantasma
 
-        # Aplica frete grátis se configurado em site_settings (espelha regras publicas)
+        # Aplica frete grátis ou frete fixo promocional se configurado em site_settings
+        _prep_days = 0
+        _prep_business = True
         try:
             fs_settings = await _get_site_settings(db, tenant_service.get_tenant(request))
-            apply_free, _ = _evaluate_free_shipping(fs_settings, user, subtotal)
-            if apply_free:
-                shipping = 0.0
+            _prep_days = int(fs_settings.get("order_preparation_days") or 0)
+            _prep_business = bool(fs_settings.get("order_preparation_business_days", True))
+            if not is_pickup:
+                apply_free, _ = _evaluate_free_shipping(fs_settings, user, subtotal)
+                if apply_free:
+                    shipping = 0.0
+                else:
+                    apply_flat, flat_info = _evaluate_flat_shipping_promo(fs_settings, subtotal)
+                    if apply_flat:
+                        shipping = float(flat_info.get("price") or 0.0)
+                        if not shipping_meta.get("shipping_service_name"):
+                            shipping_meta["shipping_service_name"] = flat_info.get("label") or "Frete fixo promocional"
+                            shipping_meta["shipping_carrier"] = shipping_meta.get("shipping_carrier") or "Promocional"
         except Exception:
             pass
 
@@ -3034,6 +3210,8 @@ async def checkout(request: Request, data: CheckoutData, user: dict = Depends(ge
             "customer_phone": user.get("phone") or "",
             "items": items, "subtotal": round(subtotal, 2),
             "shipping_cost": shipping,
+            "preparation_days": _prep_days,
+            "preparation_business_days": _prep_business,
             **shipping_meta,
             "coupon_discount": round(coupon_discount, 2),
             "automatic_discount": round(automatic_discount, 2),
@@ -3064,6 +3242,17 @@ async def checkout(request: Request, data: CheckoutData, user: dict = Depends(ge
         }
         await db.orders.insert_one(order)
 
+        try:
+            await abandoned_cart_routes.mark_cart_recovered(
+                db,
+                user_id=user["user_id"],
+                email=user.get("email"),
+                session_id=request.headers.get("X-Visitor-Session") or None,
+                order_id=order["order_id"],
+            )
+        except Exception as e_ab:
+            logger.warning(f"Erro marcando carrinho abandonado como recuperado: {e_ab}")
+
         if discount_rules_applied:
             try:
                 await discount_rules_service.record_discount_rules_usage(db, discount_rules_applied)
@@ -3071,9 +3260,19 @@ async def checkout(request: Request, data: CheckoutData, user: dict = Depends(ge
                 logger.warning(f"Erro registrando uso de regras de desconto: {e_usage}")
 
         # Decrement stock now that order is securely saved
-        for pid, q in stock_to_decrement:
+        for dec_entry in stock_to_decrement:
+            pid = dec_entry[0]
+            q = dec_entry[1]
+            vid = dec_entry[2] if len(dec_entry) > 2 else None
+            has_var_stock = dec_entry[3] if len(dec_entry) > 3 else False
             try:
-                await db.products.update_one({"product_id": pid}, {"$inc": {"stock": -q}})
+                if vid and has_var_stock:
+                    await db.products.update_one(
+                        {"product_id": pid, "variations.variation_id": vid},
+                        {"$inc": {"variations.$.stock": -q}},
+                    )
+                else:
+                    await db.products.update_one({"product_id": pid}, {"$inc": {"stock": -q}})
             except Exception as st_err:
                 logger.warning(f"Erro decrementando estoque para {pid}: {st_err}")
 
@@ -4235,6 +4434,9 @@ async def _send_admin_invoice_if_configured(db, order, order_user):
 
             ean_html = f"<br><span style='color:#999;font-size:10px;'>EAN: {ean}</span>" if ean else ""
             name_cell = (it.get('name') or it.get('product_name') or '')[:80]
+            var_lbl_email = (it.get("variation_label") or "").strip()
+            if var_lbl_email:
+                name_cell += f"<br><span style='display:inline-block;margin-top:3px;padding:2px 6px;border-radius:4px;background:#fef3c7;color:#92400e;font-size:11px;font-weight:bold;'>{var_lbl_email}</span>"
 
             if is_kit and kit_items:
                 kit_lines = []
@@ -9984,6 +10186,7 @@ async def public_calculate_shipping(request: Request):
             pass
 
     apply_free, fs_info = _evaluate_free_shipping(settings, current_user_doc, subtotal)
+    apply_flat, flat_info = (False, {}) if apply_free else _evaluate_flat_shipping_promo(settings, subtotal)
 
     if apply_free and isinstance(result, dict):
         # Zera price em todos os options retornados (e marca como gratis)
@@ -9994,8 +10197,41 @@ async def public_calculate_shipping(request: Request):
             opt["free_shipping_label"] = fs_label
         result["free_shipping_applied"] = True
         result["free_shipping_label"] = fs_label
+        result["flat_shipping_applied"] = False
+    elif apply_flat and isinstance(result, dict):
+        flat_price = float(flat_info.get("price") or 0)
+        flat_label = flat_info.get("label") or "Frete fixo promocional"
+        opts_list = result.get("options") or []
+        if opts_list:
+            for opt in opts_list:
+                opt["original_price"] = float(opt.get("price") or 0)
+                opt["price"] = flat_price
+                opt["flat_shipping"] = True
+                opt["flat_shipping_label"] = flat_label
+        else:
+            result["options"] = [{
+                "service_id": "flat_promo",
+                "code": "flat_promo",
+                "service_name": flat_label,
+                "name": flat_label,
+                "company_name": "Promocional",
+                "carrier": "Promocional",
+                "price": flat_price,
+                "original_price": flat_price,
+                "flat_shipping": True,
+                "flat_shipping_label": flat_label,
+                "delivery_days": None,
+            }]
+        result["free_shipping_applied"] = False
+        result["flat_shipping_applied"] = True
+        result["flat_shipping_price"] = flat_price
+        result["flat_shipping_label"] = flat_label
+        if fs_info.get("free_shipping_threshold"):
+            result["free_shipping_threshold"] = fs_info["free_shipping_threshold"]
+            result["free_shipping_remaining"] = fs_info["free_shipping_remaining"]
     else:
         result["free_shipping_applied"] = False
+        result["flat_shipping_applied"] = False
         if fs_info.get("free_shipping_threshold"):
             result["free_shipping_threshold"] = fs_info["free_shipping_threshold"]
             result["free_shipping_remaining"] = fs_info["free_shipping_remaining"]
@@ -10112,6 +10348,41 @@ def _evaluate_free_shipping(settings: dict, user_doc: dict | None, subtotal: flo
         info["free_shipping_threshold"] = fs_min
         info["free_shipping_remaining"] = max(0.0, fs_min - subtotal)
     return False, info
+
+
+def _evaluate_flat_shipping_promo(settings: dict, subtotal: float) -> tuple[bool, dict]:
+    """Avalia promoção de frete fixo (ex: R$ 15,00 para compras até X valor entre start_date e end_date)."""
+    if not settings or not settings.get("flat_shipping_enabled"):
+        return False, {}
+    price = round(float(settings.get("flat_shipping_price") or 0), 2)
+    if price < 0:
+        return False, {}
+    min_sub = float(settings.get("flat_shipping_min_subtotal") or 0)
+    max_sub = float(settings.get("flat_shipping_max_subtotal") or 0)
+    sub = float(subtotal or 0)
+    if sub <= 0:
+        return False, {}
+    if min_sub > 0 and sub < min_sub:
+        return False, {"reason": "below_min"}
+    if max_sub > 0 and sub > max_sub:
+        return False, {"reason": "above_max"}
+
+    # Checa periodo (horario de Brasilia)
+    today_br = datetime.now(tz=multiplier_campaign.TZ_BR).strftime("%Y-%m-%d")
+    start_d = str(settings.get("flat_shipping_start_date") or "").strip()[:10]
+    end_d = str(settings.get("flat_shipping_end_date") or "").strip()[:10]
+    if start_d and today_br < start_d:
+        return False, {"reason": "not_started"}
+    if end_d and today_br > end_d:
+        return False, {"reason": "expired"}
+
+    return True, {
+        "price": price,
+        "label": (settings.get("flat_shipping_label") or "Frete fixo promocional").strip(),
+        "max_subtotal": max_sub,
+        "start_date": start_d,
+        "end_date": end_d,
+    }
 
 
 # ==================== /FREE SHIPPING ====================
@@ -10517,6 +10788,17 @@ DEFAULT_SITE_SETTINGS = {
     "free_shipping_enabled": True,
     "free_shipping_rules": [],
     "free_shipping_label": "Frete grátis",
+    # ============ Promoção de Frete Fixo (por valor máximo e período) ============
+    "flat_shipping_enabled": False,
+    "flat_shipping_price": 15.0,
+    "flat_shipping_min_subtotal": 0.0,
+    "flat_shipping_max_subtotal": 199.0,  # 0 = sem limite máximo
+    "flat_shipping_start_date": "",       # YYYY-MM-DD
+    "flat_shipping_end_date": "",         # YYYY-MM-DD
+    "flat_shipping_label": "Frete fixo promocional",
+    # ============ Prazo de preparação e despacho do pedido ============
+    "order_preparation_days": 2,
+    "order_preparation_business_days": True,
     # === Schema LEGADO (mantido para retrocompat) ===
     # mode: 'off' | 'all' | 'above' | 'audiences'
     "free_shipping_mode": "off",
@@ -11272,7 +11554,7 @@ async def admin_update_user(request: Request, user_id: str, user: dict = Depends
         "name", "email", "phone", "cpf", "status", "role", "access_level",
         "network_type", "networks", "network_sponsor_id", "sponsor_id", "sponsor_code",
         "external_id", "leader_external_id", "addresses", "pix_key", "pix_key_type",
-        "referral_program_active", "must_set_password", "profile_id",
+        "referral_program_active", "must_set_password", "profile_id", "is_chat_agent",
     }
     update = {}
     for k, v in body.items():
@@ -13235,6 +13517,20 @@ reviews_service.register_reviews_routes(app, {
 campaigns_service.register_campaigns_routes(app, {
     "require_admin": require_admin,
     "require_super_admin": require_super_admin,
+})
+
+abandoned_cart_routes.register_abandoned_cart_routes(app, {
+    "get_current_user": get_current_user,
+    "get_optional_user": get_optional_user,
+    "is_admin_level": _is_admin_level,
+})
+
+chat_routes.register_chat_routes(app, {
+    "get_current_user": get_current_user,
+    "get_optional_user": get_optional_user,
+    "is_admin_level": _is_admin_level,
+    "jwt_secret": JWT_SECRET,
+    "jwt_algorithm": JWT_ALGORITHM,
 })
 
 

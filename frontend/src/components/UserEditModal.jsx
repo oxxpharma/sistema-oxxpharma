@@ -110,6 +110,7 @@ export default function UserEditModal({ userId, onClose, onSaved }) {
         status: u.status, role: u.role, profile_id: u.profile_id || null,
         networks: u.networks && u.networks.length ? u.networks : [u.network_type || 'customer'],
         network_type: (u.networks && u.networks[0]) || u.network_type,
+        is_chat_agent: Boolean(u.is_chat_agent),
         // access_level agora e sincronizado pelo backend baseado no role
       };
       // Se o admin alterou leader_external_id mas NAO tocou no network_sponsor_id,
@@ -212,6 +213,28 @@ export default function UserEditModal({ userId, onClose, onSaved }) {
         </div>
         <Field label="ID externo do líder (leader_external_id)" value={u.leader_external_id} onChange={(v) => set('leader_external_id', v || null)} testId="edit-leader-external-id" />
         <Field label="ID do líder na rede (network_sponsor_id)" value={u.network_sponsor_id} onChange={(v) => set('network_sponsor_id', v || null)} testId="edit-network-sponsor" />
+
+        {/* Perfil de Atendente do Chat Online */}
+        <div className="md:col-span-2 p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-bold text-emerald-950">🎧 Perfil de Atendente do Chat Online</div>
+            <div className="text-xs text-emerald-800/85 mt-0.5">
+              Libera a opção <strong>Atendimento Chat</strong> no menu para este usuário ficar online e atender clientes do site pela fila de atendimento.
+            </div>
+          </div>
+          <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={Boolean(u.is_chat_agent)}
+              onChange={(e) => set('is_chat_agent', e.target.checked)}
+              className="w-5 h-5 accent-emerald-600 rounded"
+              data-testid="edit-is-chat-agent"
+            />
+            <span className="text-xs font-bold text-emerald-900">
+              {u.is_chat_agent ? 'Ativo' : 'Inativo'}
+            </span>
+          </label>
+        </div>
       </div>
 
       {/* Categorias do usuário (multi-select) */}

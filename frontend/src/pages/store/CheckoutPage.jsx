@@ -12,7 +12,7 @@ import { toast } from 'sonner';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
 import ShippingCalculator, { loadSelectedShipping, saveSelectedShipping } from '../../components/store/ShippingCalculator';
 import FreeShippingProgress from '../../components/store/FreeShippingProgress';
-import { evaluateFreeShipping } from '../../lib/freeShipping';
+import { evaluateFreeShipping, evaluateFlatShippingPromo } from '../../lib/freeShipping';
 import { isCepEligibleForPickup, normalizeCepDigits } from '../../lib/pickupEligibility';
 import PayrollAcceptanceModal from '../../components/convenio/PayrollAcceptanceModal';
 
@@ -263,13 +263,24 @@ export default function CheckoutPage() {
   // Iter 42h: helper unificado (suporta multiplas regras OR + legacy)
   const fsEval = evaluateFreeShipping(settings, user, subtotal);
   const isFreeShippingByRule = subtotal > 0 && fsEval.applies;
+  const flatEval = (!isFreeShippingByRule && subtotal > 0)
+    ? evaluateFlatShippingPromo(settings, subtotal)
+    : { applies: false, price: 0, label: '' };
+  const isFlatPromo = flatEval.applies;
   const fsThreshold = fsEval.threshold || 0;
   const remainingForFree = fsEval.remaining || 0;
   const shipping = pickup
     ? 0
     : isFreeShippingByRule
       ? 0
-      : (selectedShipping?.free_shipping ? 0 : Number(selectedShipping?.price || 0));
+      : isFlatPromo
+        ? Number(flatEval.price || 0)
+        : (selectedShipping?.free_shipping ? 0 : Number(selectedShipping?.price || 0));
+  const prepDays = Number(settings?.order_preparation_days || 0);
+  const prepBiz = settings?.order_preparation_business_days !== false;
+  const prepDaysLabel = prepDays > 0
+    ? `${prepDays} ${prepBiz ? (prepDays === 1 ? 'dia útil' : 'dias úteis') : (prepDays === 1 ? 'dia' : 'dias')}`
+    : '';
   const couponDiscount = (() => {
     try {
       const c = JSON.parse(localStorage.getItem('oxx_coupon_v1') || 'null');
@@ -843,10 +854,15 @@ export default function CheckoutPage() {
             <h2 className="font-heading font-black text-lg mb-4">Resumo</h2>
             <div className="max-h-48 overflow-y-auto space-y-2 pb-3 border-b border-border">
               {cart.items.map(it => (
-                <div key={it.product_id} className="flex gap-2 text-xs">
+                <div key={it.item_key || `${it.product_id}::${it.variation_id || ''}`} className="flex gap-2 text-xs">
                   <img src={it.image || 'https://images.unsplash.com/photo-1587854692152-cbe660dbde88?w=100'} alt="" className="w-10 h-10 rounded object-cover" />
                   <div className="flex-1 min-w-0">
                     <div className="font-semibold truncate">{it.name}</div>
+                    {it.variation_label && (
+                      <span className="inline-block text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded mt-0.5">
+                        {it.variation_label}
+                      </span>
+                    )}
                     {it.is_kit && (
                       <span className="inline-block text-[9px] font-bold uppercase tracking-wider bg-orange-100 text-orange-900 border border-orange-200 px-1 py-0.5 rounded">
                         Kit ({it.kit_items?.length || 0} itens)
@@ -882,6 +898,11 @@ export default function CheckoutPage() {
                   <span className="font-semibold text-orange-600">Retirada no local</span>
                 ) : isFreeShippingByRule ? (
                   <span className="font-semibold text-emerald-600">{settings?.free_shipping_label || 'Frete grátis'}</span>
+                ) : isFlatPromo ? (
+                  <span className="font-semibold text-emerald-700">
+                    {formatCurrency(flatEval.price)}
+                    <span className="text-[11px] text-emerald-600 ml-1">({flatEval.label})</span>
+                  </span>
                 ) : selectedShipping ? (
                   <span>
                     {selectedShipping.free_shipping ? (
@@ -946,7 +967,16 @@ export default function CheckoutPage() {
               <span className="font-bold">Total</span>
               <span className="font-heading font-black text-2xl text-brand-main">{formatCurrency(total)}</span>
             </div>
-            <Button onClick={submit} loading={submitting} className="w-full mt-5" size="lg" data-testid="confirm-order-btn" disabled={!canCheckout || (!pickup && !isFreeShippingByRule && !selectedShipping)}>
+            {prepDays > 0 && (
+              <div className="mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2" data-testid="checkout-preparation-notice">
+                <span className="text-base leading-none">📦</span>
+                <div>
+                  <span className="font-bold">Prazo de preparação e despacho do pedido:</span>{' '}
+                  <span className="font-black text-amber-900">{prepDaysLabel}</span>.
+                </div>
+              </div>
+            )}
+            <Button onClick={submit} loading={submitting} className="w-full mt-4" size="lg" data-testid="confirm-order-btn" disabled={!canCheckout || (!pickup && !isFreeShippingByRule && !isFlatPromo && !selectedShipping)}>
               Confirmar pedido
             </Button>
             {!canCheckout && (

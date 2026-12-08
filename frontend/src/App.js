@@ -106,9 +106,12 @@ const AdminAuditLogs = React.lazy(() => import('./pages/backoffice/AdminAuditLog
 const AdminSystemLogs = React.lazy(() => import('./pages/backoffice/AdminSystemLogs'));
 const AdminReviews = React.lazy(() => import('./pages/backoffice/AdminReviews'));
 const AdminCampaigns = React.lazy(() => import('./pages/backoffice/AdminCampaigns'));
+const AdminAbandonedCarts = React.lazy(() => import('./pages/backoffice/AdminAbandonedCarts'));
+const AdminChatMonitor = React.lazy(() => import('./pages/backoffice/AdminChatMonitor'));
+const AgentChatWorkspace = React.lazy(() => import('./pages/chat/AgentChatWorkspace'));
 
-function Guard({ children, requireAuth = false, requireAdmin = false, requireCompanyAdmin = false, requirePropagandista = false }) {
-  const { isAuthenticated, isAdmin, loading, user } = useAuth();
+function Guard({ children, requireAuth = false, requireAdmin = false, requireCompanyAdmin = false, requirePropagandista = false, requireChatAgent = false }) {
+  const { isAuthenticated, isAdmin, isChatAgent, loading, user } = useAuth();
   const location = useLocation();
   if (loading) {
     return (
@@ -134,6 +137,10 @@ function Guard({ children, requireAuth = false, requireAdmin = false, requireCom
     if (isCompanyAdmin) return <Navigate to="/empresa" replace />;
     const isProp = user?.role === 'propagandista' || user?.is_propagandista === true || isAdmin;
     if (!isProp) return <Navigate to="/" replace />;
+  }
+  if (requireChatAgent) {
+    if (!isAuthenticated) return <Navigate to={`/login?redirect=${encodeURIComponent(location.pathname)}`} replace />;
+    if (!isChatAgent) return <Navigate to="/" replace />;
   }
   return children;
 }
@@ -188,6 +195,9 @@ function AppRoutes() {
       <Route path="/docs/opery" element={<OperyDocs />} />
       <Route path="/opery/monitor" element={<OperyDevMonitor />} />
 
+      {/* Área dedicada de Atendimento do Chat Online (para usuários marcados como atendentes e admins) */}
+      <Route path="/atendimento-chat" element={<Guard requireChatAgent><AgentChatWorkspace /></Guard>} />
+
       {/* BACKOFFICE (ADMIN) */}
       <Route path="/backoffice" element={<Guard requireAuth requireAdmin><BackofficeLayout /></Guard>}>
         <Route index element={<DashboardOrPedidos />} />
@@ -196,6 +206,7 @@ function AppRoutes() {
         <Route path="produtos/:productId" element={<AdminProductForm />} />
         <Route path="categorias" element={<AdminCategories />} />
         <Route path="pedidos" element={<AdminOrders />} />
+        <Route path="carrinhos-abandonados" element={<AdminAbandonedCarts />} />
         <Route path="avaliacoes" element={<AdminReviews />} />
         <Route path="campanhas" element={<AdminCampaigns />} />
         <Route path="pdv" element={<AdminPDV />} />
@@ -236,6 +247,8 @@ function AppRoutes() {
         <Route path="saques" element={<AdminWithdrawals />} />
         <Route path="faturamento" element={<AdminInvoices />} />
         <Route path="emails" element={<AdminEmails />} />
+        <Route path="chat-atendimento" element={<AgentChatWorkspace embedded />} />
+        <Route path="chat-monitor" element={<AdminChatMonitor />} />
         <Route path="marcas" element={<AdminTenants />} />
         <Route path="page-builder" element={<AdminPageBuilder />} />
         <Route path="webhook" element={<AdminWebhook />} />

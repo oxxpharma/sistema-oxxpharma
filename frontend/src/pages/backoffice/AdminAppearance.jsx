@@ -1159,6 +1159,131 @@ export default function AdminAppearance() {
             </div>
           </Card>
 
+          {/* Promoção de Frete Fixo (valor configurável para compras até X valor por período) */}
+          <Card title="Promoção de Frete Fixo (por período e valor)">
+            <p className="text-xs text-txt-secondary -mt-1 mb-3">
+              Configure um valor de frete fixo promocional (ex: <strong>R$ 15,00</strong>) para compras até determinado valor durante um período específico. Se o cliente já se enquadrar no Frete Grátis acima, o Frete Grátis sempre tem prioridade.
+            </p>
+            <div className="flex items-center gap-3 p-3 bg-bg-secondary rounded-lg mb-4">
+              <input
+                type="checkbox"
+                id="flat-ship-enabled"
+                checked={!!s.flat_shipping_enabled}
+                onChange={(e) => set('flat_shipping_enabled', e.target.checked)}
+                className="w-4 h-4 accent-brand-main"
+                data-testid="flat-shipping-enabled"
+              />
+              <label htmlFor="flat-ship-enabled" className="text-sm font-semibold cursor-pointer flex-1">
+                Ativar promoção de Frete Fixo
+              </label>
+              {s.flat_shipping_enabled && (
+                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                  R$ {Number(s.flat_shipping_price || 0).toFixed(2).replace('.', ',')}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold block mb-1">Valor do frete fixo (R$)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={s.flat_shipping_price ?? 15}
+                  onChange={(e) => set('flat_shipping_price', parseFloat(e.target.value || '0'))}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm font-semibold"
+                  placeholder="15.00"
+                  data-testid="flat-shipping-price"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold block mb-1">Válido para compras até (R$) <span className="text-txt-secondary font-normal">(0 = sem limite)</span></label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={s.flat_shipping_max_subtotal ?? 199}
+                  onChange={(e) => set('flat_shipping_max_subtotal', parseFloat(e.target.value || '0'))}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm font-semibold"
+                  placeholder="199.00"
+                  data-testid="flat-shipping-max-subtotal"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold block mb-1">Válido a partir de (dia inicial)</label>
+                <input
+                  type="date"
+                  value={(s.flat_shipping_start_date || '').slice(0, 10)}
+                  onChange={(e) => set('flat_shipping_start_date', e.target.value)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm"
+                  data-testid="flat-shipping-start-date"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold block mb-1">Válido até (dia final)</label>
+                <input
+                  type="date"
+                  value={(s.flat_shipping_end_date || '').slice(0, 10)}
+                  onChange={(e) => set('flat_shipping_end_date', e.target.value)}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm"
+                  data-testid="flat-shipping-end-date"
+                />
+              </div>
+            </div>
+            <div className="mt-3">
+              <Field
+                label="Rótulo exibido ao cliente"
+                value={s.flat_shipping_label ?? 'Frete fixo promocional'}
+                onChange={(v) => set('flat_shipping_label', v)}
+                placeholder="Frete fixo promocional"
+                testId="flat-shipping-label"
+              />
+            </div>
+          </Card>
+
+          {/* Prazo de Preparação e Despacho do Pedido */}
+          <Card title="Prazo de preparação e despacho do pedido">
+            <p className="text-xs text-txt-secondary -mt-1 mb-3">
+              Aviso exibido no <strong>Checkout</strong>, na tela de <strong>Confirmação do Pedido</strong> e nos <strong>e-mails</strong> de confirmação. Informe <code>0</code> para ocultar.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+              <div>
+                <label className="text-xs font-semibold block mb-1">Quantidade de dias para preparação e despacho</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={s.order_preparation_days ?? 2}
+                  onChange={(e) => set('order_preparation_days', Math.max(0, parseInt(e.target.value || '0', 10)))}
+                  className="w-full px-3 py-2 border border-border rounded-lg text-sm font-bold"
+                  data-testid="order-preparation-days"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-sm cursor-pointer pt-4">
+                <input
+                  type="checkbox"
+                  checked={s.order_preparation_business_days !== false}
+                  onChange={(e) => set('order_preparation_business_days', e.target.checked)}
+                  className="w-4 h-4 accent-brand-main"
+                  data-testid="order-preparation-business-days"
+                />
+                <span className="font-semibold">Exibir como "dias úteis"</span>
+              </label>
+            </div>
+            {(Number(s.order_preparation_days ?? 0) > 0) && (
+              <div className="mt-3 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <strong>Prévia do aviso:</strong> 📦 Prazo de preparação e despacho do pedido:{' '}
+                <strong>
+                  {s.order_preparation_days}{' '}
+                  {s.order_preparation_business_days !== false
+                    ? (Number(s.order_preparation_days) === 1 ? 'dia útil' : 'dias úteis')
+                    : (Number(s.order_preparation_days) === 1 ? 'dia' : 'dias')}
+                </strong>.
+              </div>
+            )}
+          </Card>
+
           <Card title="Provedor de cálculo de frete">
             <p className="text-xs text-txt-secondary -mt-1 mb-3">Define qual serviço será consultado para calcular o frete na vitrine, carrinho e checkout.</p>
             <div className="space-y-2">

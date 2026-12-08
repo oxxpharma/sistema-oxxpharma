@@ -112,6 +112,8 @@ export default function ShippingCalculator({
         original_price: Number(o.original_price || o.price || 0),
         free_shipping: !!o.free_shipping,
         free_shipping_label: o.free_shipping_label,
+        flat_shipping: !!o.flat_shipping,
+        flat_shipping_label: o.flat_shipping_label,
         delivery_days: o.delivery_days ?? o.delivery_time ?? o.prazo ?? null,
         logo: o.company_picture || null,
         provider: o.provider || null,
@@ -257,6 +259,14 @@ export default function ShippingCalculator({
                     <>
                       <div className="text-xs text-txt-secondary line-through">{formatCurrency(opt.original_price)}</div>
                       <div className="font-heading font-black text-emerald-600">{opt.free_shipping_label || 'Grátis'}</div>
+                    </>
+                  ) : opt.flat_shipping ? (
+                    <>
+                      {opt.original_price > opt.price && (
+                        <div className="text-xs text-txt-secondary line-through">{formatCurrency(opt.original_price)}</div>
+                      )}
+                      <div className="font-heading font-black text-emerald-700">{formatCurrency(opt.price)}</div>
+                      <div className="text-[10px] font-bold text-emerald-600">{opt.flat_shipping_label || 'Promoção'}</div>
                     </>
                   ) : (
                     <div className="font-heading font-black text-txt-primary">{formatCurrency(opt.price)}</div>

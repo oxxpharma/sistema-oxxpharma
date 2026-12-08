@@ -5,7 +5,7 @@ import {
   Network, Award, FileText, Settings, Wallet, Receipt, Mail, Webhook, CreditCard,
   Star, Truck, Palette, FileEdit, Repeat, ChevronDown, Tag, Ticket, UserCheck, Send,
   GitMerge, Calculator, LayoutGrid, Shield, ShoppingCart, Zap, ShieldAlert, Database,
-  PanelLeftClose, PanelLeftOpen, Terminal, Percent,
+  PanelLeftClose, PanelLeftOpen, Terminal, Percent, Headphones, MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import BrandLogo from '../components/branding/BrandLogo';
@@ -35,6 +35,7 @@ const NAV_GROUPS = [
       { to: '/backoffice/pedidos', icon: ShoppingBag, label: 'Pedidos', testId: 'nav-orders', perm: 'editOrders' },
       { to: '/backoffice/avaliacoes', icon: Star, label: 'Avaliações (Reviews)', testId: 'nav-reviews', perm: 'editProducts' },
       { to: '/backoffice/campanhas', icon: Send, label: 'Campanhas Recompra', testId: 'nav-campaigns', perm: 'integrations' },
+      { to: '/backoffice/carrinhos-abandonados', icon: ShoppingCart, label: 'Carrinhos Abandonados', testId: 'nav-abandoned-carts', perm: 'commercial' },
       { to: '/backoffice/pdv', icon: ShoppingCart, label: 'PDV (Balcão)', testId: 'nav-pdv', perm: 'editOrders' },
       { to: '/backoffice/campanha', icon: Zap, label: 'Campanha Multi', testId: 'nav-campaign', perm: 'integrations' },
       { to: '/backoffice/cupons', icon: Ticket, label: 'Cupons', testId: 'nav-coupons', perm: 'editCoupons' },
@@ -82,6 +83,8 @@ const NAV_GROUPS = [
     key: 'comunicacao',
     label: 'Comunicação',
     items: [
+      { to: '/backoffice/chat-atendimento', icon: Headphones, label: 'Atendimento Chat', testId: 'nav-chat-agent' },
+      { to: '/backoffice/chat-monitor', icon: MessageSquare, label: 'Monitor de Chat', testId: 'nav-chat-monitor', perm: 'commercial' },
       { to: '/backoffice/emails', icon: Mail, label: 'Emails', testId: 'nav-emails', perm: 'integrations' },
       { to: '/backoffice/webhook', icon: Webhook, label: 'API Sync', testId: 'nav-webhook', perm: 'integrations' },
     ],

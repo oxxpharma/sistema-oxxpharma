@@ -2,7 +2,7 @@ import React from 'react';
 import { Outlet } from 'react-router-dom';
 import StoreHeader from '../components/store/StoreHeader';
 import StoreFooter from '../components/store/StoreFooter';
-import FloatingWhatsApp from '../components/store/FloatingWhatsApp';
+import FloatingChatWidget from '../components/store/FloatingChatWidget';
 
 export default function StoreLayout() {
   return (
@@ -12,7 +12,7 @@ export default function StoreLayout() {
         <Outlet />
       </main>
       <StoreFooter />
-      <FloatingWhatsApp />
+      <FloatingChatWidget />
     </div>
   );
 }

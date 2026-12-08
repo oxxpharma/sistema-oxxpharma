@@ -38,6 +38,8 @@ async function request(path, { method = 'GET', body, headers = {}, ...rest } = {
   // Iter 66.4: X-Trusted-Device pra 2FA nao pedir codigo novamente por 7 dias
   const trustedDev = localStorage.getItem('oxx_trusted_device');
   const trustedHeader = trustedDev ? { 'X-Trusted-Device': trustedDev } : {};
+  const visitorSid = localStorage.getItem('oxx_visitor_sid');
+  const visitorHeader = visitorSid ? { 'X-Visitor-Session': visitorSid } : {};
   // Iter 59: se body for FormData, NAO serializa nem seta Content-Type
   // (o browser injeta o boundary correto sozinho).
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
@@ -48,6 +50,7 @@ async function request(path, { method = 'GET', body, headers = {}, ...rest } = {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...tenantHeader,
       ...trustedHeader,
+      ...visitorHeader,
       ...headers,
     },
     credentials: 'include',
@@ -85,11 +88,11 @@ async function request(path, { method = 'GET', body, headers = {}, ...rest } = {
 }
 
 export const api = {
-  get: (path) => request(path),
-  post: (path, body) => request(path, { method: 'POST', body }),
-  put: (path, body) => request(path, { method: 'PUT', body }),
-  del: (path) => request(path, { method: 'DELETE' }),
-  delete: (path) => request(path, { method: 'DELETE' }),
+  get: (path, opts) => request(path, opts),
+  post: (path, body, opts) => request(path, { method: 'POST', body, ...(opts || {}) }),
+  put: (path, body, opts) => request(path, { method: 'PUT', body, ...(opts || {}) }),
+  del: (path, opts) => request(path, { method: 'DELETE', ...(opts || {}) }),
+  delete: (path, opts) => request(path, { method: 'DELETE', ...(opts || {}) }),
 };
 
 export { API_URL };

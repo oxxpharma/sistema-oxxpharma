@@ -90,3 +90,54 @@ function userMatchesAudiences(user, audiences) {
   }
   return false;
 }
+
+/**
+ * Avalia promoção de frete fixo (ex: R$ 15,00 para compras até X valor em determinado período).
+ * Retorna: { applies: bool, price: number, label: string, maxSubtotal: number, startDate: string, endDate: string }
+ */
+export function evaluateFlatShippingPromo(settings, subtotal) {
+  if (!settings || !settings.flat_shipping_enabled) {
+    return { applies: false, price: 0, label: '' };
+  }
+  const sub = Number(subtotal || 0);
+  if (sub <= 0) return { applies: false, price: 0, label: '' };
+
+  const price = Number(settings.flat_shipping_price ?? 0);
+  if (Number.isNaN(price) || price < 0) return { applies: false, price: 0, label: '' };
+
+  const minSub = Number(settings.flat_shipping_min_subtotal || 0);
+  const maxSub = Number(settings.flat_shipping_max_subtotal || 0);
+  if (minSub > 0 && sub < minSub) return { applies: false, price: 0, label: '' };
+  if (maxSub > 0 && sub > maxSub) return { applies: false, price: 0, label: '' };
+
+  // Data atual no fuso America/Sao_Paulo (YYYY-MM-DD)
+  let todayBr = '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find(p => p.type === 'year')?.value;
+    const m = parts.find(p => p.type === 'month')?.value;
+    const d = parts.find(p => p.type === 'day')?.value;
+    todayBr = `${y}-${m}-${d}`;
+  } catch {
+    todayBr = new Date().toISOString().slice(0, 10);
+  }
+
+  const startDate = String(settings.flat_shipping_start_date || '').trim().slice(0, 10);
+  const endDate = String(settings.flat_shipping_end_date || '').trim().slice(0, 10);
+  if (startDate && todayBr < startDate) return { applies: false, price: 0, label: '' };
+  if (endDate && todayBr > endDate) return { applies: false, price: 0, label: '' };
+
+  return {
+    applies: true,
+    price,
+    label: (settings.flat_shipping_label || 'Frete fixo promocional').trim(),
+    maxSubtotal: maxSub,
+    startDate,
+    endDate,
+  };
+}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ShoppingCart, Tag, Award } from 'lucide-react';
 import { formatCurrency } from '../../lib/utils';
 import { useCart } from '../../contexts/CartContext';
@@ -14,6 +14,8 @@ export default function ProductCard({ product }) {
   const { addItem } = useCart();
   const { user } = useAuth();
   const settings = useSiteSettings();
+  const navigate = useNavigate();
+  const hasVariations = Array.isArray(product.variations) && product.variations.some(v => v && v.active !== false && v.label);
 
   // Backend ja calcula effective_price baseado em pricing_tiers do usuario.
   // Fallback para produtos antigos sem o campo decorado.
@@ -27,6 +29,10 @@ export default function ProductCard({ product }) {
   const onAdd = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (hasVariations) {
+      navigate(`/produto/${product.slug || product.product_id}`);
+      return;
+    }
     try {
       await addItem(product.product_id, 1);
       toast.success('Produto adicionado ao carrinho');

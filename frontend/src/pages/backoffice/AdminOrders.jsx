@@ -696,6 +696,11 @@ export default function AdminOrders() {
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-txt-primary">{it.quantity}x {it.name}</span>
+                            {it.variation_label && (
+                              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
+                                {it.variation_label}
+                              </span>
+                            )}
                             {it.is_kit && (
                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-900 border border-orange-300">
                                 📦 KIT ({it.kit_items?.length || 0} itens)

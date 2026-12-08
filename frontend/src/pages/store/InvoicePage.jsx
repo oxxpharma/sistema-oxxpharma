@@ -98,6 +98,11 @@ export default function InvoicePage() {
                   <td className="py-2.5 font-semibold">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span>{it.name}</span>
+                      {it.variation_label && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 print:border-gray-800 print:text-black print:bg-gray-100">
+                          {it.variation_label}
+                        </span>
+                      )}
                       {it.is_kit && (
                         <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-orange-100 text-orange-900 border border-orange-300 print:border-gray-800 print:text-black print:bg-gray-100">
                           📦 Kit ({it.kit_items?.length || 0} itens)

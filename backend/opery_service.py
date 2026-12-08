@@ -538,10 +538,15 @@ def _build_outbound_payload(order: Dict[str, Any], user: Optional[Dict[str, Any]
         raw_line = it.get("subtotal") if it.get("subtotal") is not None else it.get("total")
         line_total = round(float(raw_line) if raw_line is not None else (unit_price * qty), 2)
         items_gross_sum = round(items_gross_sum + line_total, 2)
+        var_lbl = (it.get("variation_label") or "").strip()
+        base_name = it.get("name") or it.get("product_name") or ""
+        full_name = f"{base_name} ({var_lbl})" if var_lbl and var_lbl not in base_name else base_name
         items.append({
-            "sku": it.get("sku") or it.get("product_id"),
+            "sku": it.get("variation_sku") or it.get("sku") or it.get("product_id"),
             "product_id": it.get("product_id"),
-            "name": it.get("name") or it.get("product_name"),
+            "name": full_name,
+            "variation_id": it.get("variation_id"),
+            "variation_label": var_lbl or None,
             "quantity": qty,
             "unit_price": unit_price,
             "total": line_total,

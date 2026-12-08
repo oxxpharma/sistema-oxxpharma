@@ -18,7 +18,8 @@ import {
   Loader2,
   ArrowRight,
   Tag,
-  Sparkles
+  Sparkles,
+  Headphones
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useCart } from '../../contexts/CartContext';
@@ -28,7 +29,7 @@ import { api } from '../../lib/api';
 import BrandLogo from '../branding/BrandLogo';
 
 export default function StoreHeader() {
-  const { user, isAuthenticated, isAdmin, logout } = useAuth();
+  const { user, isAuthenticated, isAdmin, isChatAgent, logout } = useAuth();
   const { cart } = useCart();
   const { refName } = useReferral();
   const navigate = useNavigate();
@@ -507,6 +508,17 @@ export default function StoreHeader() {
                         </Link>
                       )}
 
+                      {isChatAgent && (
+                        <Link
+                          to="/atendimento-chat"
+                          className="flex items-center gap-3 px-3 py-2 text-sm text-emerald-700 hover:bg-emerald-50 rounded-xl transition font-semibold"
+                          onClick={() => setMenuOpen(false)}
+                          data-testid="agent-chat-link"
+                        >
+                          <Headphones className="w-4 h-4 text-emerald-600" /> Atendimento Chat
+                        </Link>
+                      )}
+
                       {isAdmin && (
                         <>
                           <div className="border-t border-gray-100 my-1.5" />
@@ -679,6 +691,7 @@ export default function StoreHeader() {
                       Minhas Empresas
                     </Link>
                   )}
+                  {isChatAgent && <Link to="/atendimento-chat" onClick={() => setMobileOpen(false)} className="block px-3 py-2 text-sm font-semibold text-emerald-700">Atendimento Chat</Link>}
                   {isAdmin && <Link to="/backoffice" onClick={() => setMobileOpen(false)} className="block px-3 py-2 text-sm font-semibold text-gray-900">Painel Admin</Link>}
                   <button onClick={async () => { await logout(); setMobileOpen(false); navigate('/'); }} className="block w-full text-left px-3 py-2 text-sm text-red-500 font-medium">Sair da conta</button>
                 </div>

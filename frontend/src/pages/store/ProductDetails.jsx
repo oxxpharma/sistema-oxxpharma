@@ -35,11 +35,22 @@ export default function ProductDetails() {
   // Scroll de imagens e vertical sticky centering
   const containerRef = useRef(null);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [selectedVariationId, setSelectedVariationId] = useState(null);
+  const [pinnedVariationImg, setPinnedVariationImg] = useState(null);
 
   // Reviews (exclusivo para visualizacao de avaliacoes aprovadas)
   const [reviewsData, setReviewsData] = useState({ reviews: [], average: 5, count: 0 });
 
   const images = (product?.images && product.images.length > 0) ? product.images : [PLACEHOLDER];
+  const activeVariations = Array.isArray(product?.variations)
+    ? product.variations.filter(v => v && v.active !== false && v.label)
+    : [];
+  const selectedVariation = activeVariations.find(v => v.variation_id === selectedVariationId) || null;
+  const variationTypeTitle = product?.variation_type_label || (
+    product?.variation_type === 'cor' ? 'Cor' :
+    product?.variation_type === 'tamanho' ? 'Tamanho' :
+    product?.variation_type === 'tipo' ? 'Tipo' : 'Opção'
+  );
 
   // Carrega reviews aprovadas
   useEffect(() => {
@@ -87,6 +98,12 @@ export default function ProductDetails() {
         const data = await api.get(`/api/products/${id}${query}`);
         setProduct(data.product);
         setRelated(data.related || []);
+        const actVars = Array.isArray(data.product?.variations)
+          ? data.product.variations.filter(v => v && v.active !== false && v.label)
+          : [];
+        setSelectedVariationId(actVars.length > 0 ? actVars[0].variation_id : null);
+        setPinnedVariationImg(null);
+        setActiveImageIndex(0);
       } catch (err) {
         toast.error('Produto não encontrado ou indisponível');
       } finally {
@@ -96,10 +113,14 @@ export default function ProductDetails() {
   }, [id, isPreviewParam]);
 
   const addToCart = async () => {
+    if (activeVariations.length > 0 && !selectedVariation) {
+      toast.error(`Selecione ${variationTypeTitle.toLowerCase()} antes de adicionar ao carrinho`);
+      return;
+    }
     setAdding(true);
     try {
-      await addItem(product.product_id, qty);
-      toast.success('Adicionado ao carrinho');
+      await addItem(product.product_id, qty, selectedVariation?.variation_id || null);
+      toast.success(selectedVariation ? `Adicionado (${variationTypeTitle}: ${selectedVariation.label})` : 'Adicionado ao carrinho');
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -108,9 +129,13 @@ export default function ProductDetails() {
   };
 
   const buyNow = async () => {
+    if (activeVariations.length > 0 && !selectedVariation) {
+      toast.error(`Selecione ${variationTypeTitle.toLowerCase()} antes de continuar`);
+      return;
+    }
     setAdding(true);
     try {
-      await addItem(product.product_id, qty);
+      await addItem(product.product_id, qty, selectedVariation?.variation_id || null);
       navigate('/carrinho');
     } catch (err) {
       toast.error(err.message);
@@ -123,10 +148,16 @@ export default function ProductDetails() {
   if (!product) return <div className="max-w-3xl mx-auto p-10 text-center">Produto não encontrado.</div>;
 
   const tierApplied = product.tier_applied;
-  const price = (typeof product.effective_price === 'number') ? product.effective_price : (product.discount_price || product.price);
+  const basePrice = (typeof product.effective_price === 'number') ? product.effective_price : (product.discount_price || product.price);
+  const price = (selectedVariation && selectedVariation.price && Number(selectedVariation.price) > 0)
+    ? Number(selectedVariation.price)
+    : basePrice;
+  const effStock = (selectedVariation && selectedVariation.stock !== null && selectedVariation.stock !== undefined && selectedVariation.stock !== '')
+    ? Number(selectedVariation.stock)
+    : (product.stock || 0);
   const original = (typeof product.original_price === 'number' && product.original_price > 0) ? product.original_price : (product.discount_price || product.price);
   const hasDiscount = price < (product.price || 0);
-  const img = (product.images && product.images[0]) || PLACEHOLDER;
+  const img = pinnedVariationImg || (product.images && product.images[0]) || PLACEHOLDER;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6" data-testid="product-details">
@@ -193,17 +224,33 @@ export default function ProductDetails() {
           data-testid="product-image-wrap"
         >
           <div className="relative aspect-square flex items-center justify-center bg-gray-50/50 rounded-2xl overflow-hidden">
-            {images.map((im, idx) => (
+            {pinnedVariationImg ? (
               <img
-                key={idx}
-                src={im}
-                alt={product.name}
-                className={`w-full h-full object-cover absolute inset-0 transition-opacity duration-500 ease-in-out ${
-                  idx === activeImageIndex ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                }`}
+                key={pinnedVariationImg}
+                src={pinnedVariationImg}
+                alt={`${product.name} - ${selectedVariation?.label || ''}`}
+                className="w-full h-full object-cover absolute inset-0 transition-opacity duration-300 ease-in-out opacity-100"
                 onError={(e) => { e.target.src = PLACEHOLDER; }}
+                data-testid="variation-main-image"
               />
-            ))}
+            ) : (
+              images.map((im, idx) => (
+                <img
+                  key={idx}
+                  src={im}
+                  alt={product.name}
+                  className={`w-full h-full object-cover absolute inset-0 transition-opacity duration-500 ease-in-out ${
+                    idx === activeImageIndex ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                  onError={(e) => { e.target.src = PLACEHOLDER; }}
+                />
+              ))
+            )}
+            {selectedVariation && (
+              <div className="absolute bottom-3 left-3 bg-black/65 backdrop-blur-sm text-white text-xs font-semibold px-3 py-1 rounded-full">
+                {variationTypeTitle}: {selectedVariation.label}
+              </div>
+            )}
           </div>
 
           {/* Indicadores / Paginação de fotos quando houver mais de 1 foto */}
@@ -213,9 +260,9 @@ export default function ProductDetails() {
                 <button
                   key={idx}
                   type="button"
-                  onClick={() => setActiveImageIndex(idx)}
+                  onClick={() => { setPinnedVariationImg(null); setActiveImageIndex(idx); }}
                   className={`h-2.5 rounded-full transition-all ${
-                    idx === activeImageIndex
+                    !pinnedVariationImg && idx === activeImageIndex
                       ? 'w-7 bg-brand-main shadow-xs'
                       : 'w-2.5 bg-gray-300 hover:bg-gray-400'
                   }`}
@@ -285,6 +332,60 @@ export default function ProductDetails() {
             </div>
           )}
 
+          {/* Seletor de Variações do Produto */}
+          {activeVariations.length > 0 && (
+            <div className="mt-5 p-3.5 rounded-xl border border-border bg-bg-secondary/30" data-testid="product-variations-selector">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-txt-secondary">
+                  {variationTypeTitle}:{' '}
+                  <strong className="text-txt-primary normal-case text-sm">
+                    {selectedVariation?.label || 'Selecione'}
+                  </strong>
+                </span>
+                {selectedVariation?.sku && (
+                  <span className="text-[11px] font-mono text-txt-secondary">SKU: {selectedVariation.sku}</span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {activeVariations.map((v) => {
+                  const isSel = selectedVariation?.variation_id === v.variation_id;
+                  const outOfStock = product.manage_stock !== false && v.stock !== null && v.stock !== undefined && v.stock !== '' && Number(v.stock) <= 0;
+                  return (
+                    <button
+                      key={v.variation_id}
+                      type="button"
+                      disabled={outOfStock}
+                      onClick={() => {
+                        setSelectedVariationId(v.variation_id);
+                        if (v.image) setPinnedVariationImg(v.image);
+                        else setPinnedVariationImg(null);
+                      }}
+                      className={`group flex items-center gap-2 px-3 py-2 rounded-xl border-2 text-sm font-semibold transition-all ${
+                        isSel
+                          ? 'border-brand-main bg-brand-light/40 text-txt-primary shadow-xs ring-2 ring-brand-main/20'
+                          : 'border-border bg-white text-txt-primary hover:border-brand-main/50'
+                      } ${outOfStock ? 'opacity-45 cursor-not-allowed line-through' : 'cursor-pointer'}`}
+                      data-testid={`variation-opt-${v.variation_id}`}
+                    >
+                      {v.image ? (
+                        <img src={v.image} alt={v.label} className="w-7 h-7 rounded-md object-cover border border-border shrink-0" />
+                      ) : product.variation_type === 'cor' && v.color_hex ? (
+                        <span
+                          className="w-5 h-5 rounded-full border border-black/15 shrink-0"
+                          style={{ backgroundColor: v.color_hex }}
+                        />
+                      ) : null}
+                      <span>{v.label}</span>
+                      {v.price && Number(v.price) > 0 && Number(v.price) !== basePrice && (
+                        <span className="text-[11px] font-bold text-brand-main">{formatCurrency(v.price)}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="mt-6 flex items-center gap-4">
             <div className="flex items-center border border-border rounded-lg">
               <button onClick={() => setQty(Math.max(1, qty - 1))} className="w-10 h-11 flex items-center justify-center hover:bg-bg-secondary" data-testid="qty-minus">
@@ -292,7 +393,7 @@ export default function ProductDetails() {
               </button>
               <span className="w-10 text-center font-semibold" data-testid="qty-value">{qty}</span>
               <button
-                onClick={() => setQty(product.manage_stock === false ? Math.min(99, qty + 1) : Math.min(product.stock, qty + 1))}
+                onClick={() => setQty(product.manage_stock === false ? Math.min(99, qty + 1) : Math.min(effStock, qty + 1))}
                 className="w-10 h-11 flex items-center justify-center hover:bg-bg-secondary"
                 data-testid="qty-plus"
               >
@@ -300,7 +401,7 @@ export default function ProductDetails() {
               </button>
             </div>
             <span className="text-xs text-txt-secondary">
-              {product.manage_stock === false ? 'Em estoque' : (product.stock > 0 ? `${product.stock} em estoque` : 'Sem estoque')}
+              {product.manage_stock === false ? 'Em estoque' : (effStock > 0 ? `${effStock} em estoque` : 'Sem estoque')}
             </span>
           </div>
 
@@ -358,7 +459,7 @@ export default function ProductDetails() {
               variant="outline"
               onClick={addToCart}
               loading={adding}
-              disabled={!product.active || (product.manage_stock !== false && (product.stock || 0) <= 0)}
+              disabled={!product.active || (product.manage_stock !== false && effStock <= 0)}
               data-testid="add-cart-btn"
             >
               <ShoppingCart className="w-4 h-4" /> {!product.active ? 'Produto inativo' : 'Adicionar'}
@@ -366,7 +467,7 @@ export default function ProductDetails() {
             <Button
               onClick={buyNow}
               loading={adding}
-              disabled={!product.active || (product.manage_stock !== false && (product.stock || 0) <= 0)}
+              disabled={!product.active || (product.manage_stock !== false && effStock <= 0)}
               data-testid="buy-now-btn"
             >
               {!product.active ? 'Indisponível (Inativo)' : 'Comprar agora'}

@@ -176,6 +176,21 @@ export default function OrderDetails() {
           <Badge variant={status.variant}>{status.label}</Badge>
         </div>
 
+        {(() => {
+          const pDays = Number(order.preparation_days ?? settings?.order_preparation_days ?? 0);
+          const pBiz = order.preparation_business_days ?? settings?.order_preparation_business_days ?? true;
+          if (!pDays || pDays <= 0 || isCancelled) return null;
+          const lbl = `${pDays} ${pBiz ? (pDays === 1 ? 'dia útil' : 'dias úteis') : (pDays === 1 ? 'dia' : 'dias')}`;
+          return (
+            <div className="mt-4 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950" data-testid="order-preparation-notice">
+              <span>📦</span>
+              <span>
+                <strong>Prazo de preparação e despacho do pedido:</strong> {lbl}.
+              </span>
+            </div>
+          );
+        })()}
+
         {order.invoice_number && (
           <div className="mt-6 bg-emerald-50 border border-emerald-200 rounded-lg p-4 flex items-center justify-between gap-3" data-testid="invoice-banner">
             <div className="text-left">
@@ -317,7 +332,12 @@ export default function OrderDetails() {
               <img src={it.image || 'https://images.unsplash.com/photo-1587854692152-cbe660dbde88?w=100'} alt="" className="w-14 h-14 rounded-lg object-cover bg-bg-secondary" />
               <div className="flex-1">
                 <div className="text-sm font-semibold">{it.name}</div>
-                <div className="text-xs text-txt-secondary">{it.quantity}x {formatCurrency(it.price)}</div>
+                {it.variation_label && (
+                  <span className="inline-block px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 mt-0.5">
+                    {it.variation_label}
+                  </span>
+                )}
+                <div className="text-xs text-txt-secondary mt-0.5">{it.quantity}x {formatCurrency(it.price)}</div>
                 {it.is_kit && (
                   <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-900 border border-orange-200 mt-1">
                     Kit com {it.kit_items?.length || 0} itens

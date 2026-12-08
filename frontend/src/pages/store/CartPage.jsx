@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
 import ShippingCalculator, { loadSelectedShipping, saveSelectedShipping } from '../../components/store/ShippingCalculator';
 import FreeShippingProgress from '../../components/store/FreeShippingProgress';
-import { evaluateFreeShipping } from '../../lib/freeShipping';
+import { evaluateFreeShipping, evaluateFlatShippingPromo } from '../../lib/freeShipping';
 import { isCepEligibleForPickup } from '../../lib/pickupEligibility';
 import { canSeeProductPoints, formatPointsLabel } from '../../lib/pointsVisibility';
 
@@ -62,13 +62,18 @@ export default function CartPage() {
   // Iter 42h: usa novo helper que suporta multiplas regras OR (e legacy fallback)
   const fsEval = evaluateFreeShipping(settings, user, subtotal);
   const isFreeShippingByRule = subtotal > 0 && fsEval.applies;
-  // Quando NÃO tem regra de frete grátis, usamos o valor da opção escolhida
-  // pelo usuário. Se nada selecionado ainda, o frete fica "a calcular" (0 no resumo)
+  const flatEval = (!isFreeShippingByRule && subtotal > 0)
+    ? evaluateFlatShippingPromo(settings, subtotal)
+    : { applies: false, price: 0, label: '' };
+  const isFlatPromo = flatEval.applies;
+  // Quando NÃO tem regra de frete grátis, usa frete fixo promocional (se ativo) ou opção escolhida
   const shipping = pickup
     ? 0
     : (subtotal === 0 || isFreeShippingByRule)
       ? 0
-      : (selectedShipping?.free_shipping ? 0 : Number(selectedShipping?.price || 0));
+      : isFlatPromo
+        ? Number(flatEval.price || 0)
+        : (selectedShipping?.free_shipping ? 0 : Number(selectedShipping?.price || 0));
   const remainingForFree = fsEval.remaining || 0;
   const fsThreshold = fsEval.threshold || 0;
   const discount = coupon?.discount || 0;
@@ -105,15 +110,16 @@ export default function CartPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subtotal, cart.items]);
 
-  const onQty = async (pid, qty) => {
-    setUpdating(pid);
-    try { await updateItem(pid, qty); }
+  const onQty = async (pid, qty, vid = null) => {
+    const key = vid ? `${pid}::${vid}` : pid;
+    setUpdating(key);
+    try { await updateItem(pid, qty, vid); }
     catch (err) { toast.error(err.message); }
     finally { setUpdating(null); }
   };
-  const onRemove = async (pid) => {
+  const onRemove = async (pid, vid = null) => {
     try {
-      await removeItem(pid);
+      await removeItem(pid, vid);
       toast.success('Item removido');
       // Se era um item não elegível que bloqueava o cupom, limpa o erro para o usuário tentar novamente
       setCouponError(null);
@@ -182,11 +188,20 @@ export default function CartPage() {
       <div className="grid lg:grid-cols-3 gap-6">
         {/* Items */}
         <div className="lg:col-span-2 space-y-3">
-          {cart.items.map(item => (
-            <div key={item.product_id} className="bg-white rounded-xl border border-border p-4 flex gap-4" data-testid={`cart-item-${item.product_id}`}>
+          {cart.items.map(item => {
+            const itemKey = item.item_key || (item.variation_id ? `${item.product_id}::${item.variation_id}` : item.product_id);
+            return (
+            <div key={itemKey} className="bg-white rounded-xl border border-border p-4 flex gap-4" data-testid={`cart-item-${item.product_id}`}>
               <img src={item.image || 'https://images.unsplash.com/photo-1587854692152-cbe660dbde88?w=200'} alt={item.name} className="w-20 h-20 md:w-24 md:h-24 rounded-lg object-cover bg-bg-secondary" />
               <div className="flex-1 min-w-0">
                 <Link to={`/produto/${item.product_id}`} className="font-semibold text-sm text-txt-primary line-clamp-2 hover:text-brand-main">{item.name}</Link>
+                {item.variation_label && (
+                  <div className="mt-1">
+                    <span className="inline-block text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-md">
+                      {item.variation_label}
+                    </span>
+                  </div>
+                )}
                 {item.is_kit && (
                   <div className="mt-0.5">
                     <span className="inline-block text-[10px] font-bold uppercase tracking-wider bg-orange-100 text-orange-900 border border-orange-200 px-1.5 py-0.5 rounded">
@@ -207,15 +222,15 @@ export default function CartPage() {
                 )}
                 <div className="flex items-center justify-between mt-2">
                   <div className="flex items-center border border-border rounded-lg">
-                    <button onClick={() => onQty(item.product_id, item.quantity - 1)} disabled={updating === item.product_id} className="w-8 h-8 flex items-center justify-center hover:bg-bg-secondary">
+                    <button onClick={() => onQty(item.product_id, item.quantity - 1, item.variation_id || null)} disabled={updating === itemKey} className="w-8 h-8 flex items-center justify-center hover:bg-bg-secondary">
                       <Minus className="w-3.5 h-3.5" />
                     </button>
                     <span className="w-8 text-center text-sm font-semibold">{item.quantity}</span>
-                    <button onClick={() => onQty(item.product_id, item.quantity + 1)} disabled={updating === item.product_id || (item.manage_stock !== false && item.quantity >= (item.stock || 999))} className="w-8 h-8 flex items-center justify-center hover:bg-bg-secondary">
+                    <button onClick={() => onQty(item.product_id, item.quantity + 1, item.variation_id || null)} disabled={updating === itemKey || (item.manage_stock !== false && item.quantity >= (item.stock || 999))} className="w-8 h-8 flex items-center justify-center hover:bg-bg-secondary">
                       <Plus className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <button onClick={() => onRemove(item.product_id)} className="text-txt-secondary hover:text-red-500 p-1" data-testid={`remove-${item.product_id}`}>
+                  <button onClick={() => onRemove(item.product_id, item.variation_id || null)} className="text-txt-secondary hover:text-red-500 p-1" data-testid={`remove-${item.product_id}`}>
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
@@ -225,7 +240,8 @@ export default function CartPage() {
                 <div className="font-heading font-black text-lg">{formatCurrency(item.total)}</div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Resumo */}
@@ -403,6 +419,11 @@ export default function CartPage() {
                   <span className="font-semibold text-orange-600">Retirada no local</span>
                 ) : isFreeShippingByRule ? (
                   <span className="font-semibold text-emerald-600">{settings?.free_shipping_label || 'Frete grátis'}</span>
+                ) : isFlatPromo ? (
+                  <span className="font-semibold text-emerald-700">
+                    {formatCurrency(flatEval.price)}
+                    <span className="text-[11px] text-emerald-600 ml-1">({flatEval.label})</span>
+                  </span>
                 ) : selectedShipping ? (
                   <span className="font-semibold">
                     {selectedShipping.free_shipping ? (

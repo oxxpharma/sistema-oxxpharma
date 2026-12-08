@@ -193,10 +193,39 @@ async def send_template(db, slug: str, to: List[str] | str, ctx: Dict, override_
         logger.info(f"Template '{slug}' (tenant={tenant}) ausente/inativo; email nao enviado")
         return {"sent": False, "reason": "template_missing"}
     subject = override_subject or render_template(tmpl.get("subject", ""), ctx)
-    inner_html = render_template(tmpl.get("body_html", ""), ctx)
+    # Injeta aviso de prazo de preparacao e despacho em e-mails de pedido criado/pago
+    ctx_use = dict(ctx or {})
+    prep_notice_html = ""
+    if slug in ("order_created", "order_paid"):
+        try:
+            from server import _get_site_settings
+            s = await _get_site_settings(db, tenant)
+            order_obj = ctx_use.get("order") if isinstance(ctx_use.get("order"), dict) else {}
+            prep_days = int(order_obj.get("preparation_days") if order_obj.get("preparation_days") is not None else (s.get("order_preparation_days") or 0))
+            prep_biz = bool(order_obj.get("preparation_business_days") if order_obj.get("preparation_business_days") is not None else s.get("order_preparation_business_days", True))
+            if prep_days > 0:
+                unit_lbl = ("dia útil" if prep_days == 1 else "dias úteis") if prep_biz else ("dia" if prep_days == 1 else "dias")
+                ctx_use["preparation_days"] = prep_days
+                ctx_use["preparation_days_label"] = f"{prep_days} {unit_lbl}"
+                prep_notice_html = (
+                    f'<div style="background:#FFF7ED;border:1px solid #FDBA74;border-radius:8px;padding:12px 14px;margin:14px 0;font-size:13px;color:#9A3412;">'
+                    f'<strong>📦 Prazo de preparação e despacho do pedido:</strong> {prep_days} {unit_lbl}.'
+                    f'</div>'
+                )
+        except Exception as _pe:
+            logger.warning(f"Nao foi possivel montar aviso de preparo no email {slug}: {_pe}")
+    ctx_use.setdefault("preparation_notice_html", prep_notice_html)
+
+    inner_html = render_template(tmpl.get("body_html", ""), ctx_use)
+    if prep_notice_html and "Prazo de preparação" not in inner_html and "Prazo de preparacao" not in inner_html:
+        if "</div>" in inner_html:
+            idx = inner_html.rfind("</div>")
+            inner_html = inner_html[:idx] + prep_notice_html + inner_html[idx:]
+        else:
+            inner_html += prep_notice_html
     # Envelope com logo no topo/rodape (baseado em site_settings)
     html = await wrap_email_html(db, inner_html)
-    text = render_template(tmpl.get("body_text", ""), ctx) if tmpl.get("body_text") else None
+    text = render_template(tmpl.get("body_text", ""), ctx_use) if tmpl.get("body_text") else None
     return await send_email(db, to, subject, html, text, meta={"slug": slug, "tenant": tenant, **(meta or {})})
 
 

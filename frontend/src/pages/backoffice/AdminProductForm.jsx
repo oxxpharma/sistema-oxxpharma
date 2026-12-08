@@ -25,6 +25,9 @@ const emptyForm = {
   slug: '', seo_title: '', seo_description: '', seo_keywords: '', canonical_url: '',
   is_kit: false,
   kit_items: [],
+  variation_type: '',
+  variation_type_label: '',
+  variations: [],
 };
 
 export default function AdminProductForm() {
@@ -108,6 +111,9 @@ export default function AdminProductForm() {
               canonical_url: prod.canonical_url || '',
               is_kit: !!prod.is_kit,
               kit_items: Array.isArray(prod.kit_items) ? prod.kit_items : [],
+              variation_type: prod.variation_type || '',
+              variation_type_label: prod.variation_type_label || '',
+              variations: Array.isArray(prod.variations) ? prod.variations : [],
             });
           } else {
             toast.error('Produto nao encontrado');
@@ -194,6 +200,22 @@ export default function AdminProductForm() {
               quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
               image: it.image || '',
               price: parseFloat(it.price) || 0,
+            }))
+        : [],
+      variation_type: form.variation_type || null,
+      variation_type_label: (form.variation_type_label || '').trim() || null,
+      variations: form.variation_type
+        ? (form.variations || [])
+            .filter(v => v && String(v.label || '').trim())
+            .map(v => ({
+              variation_id: v.variation_id || undefined,
+              label: String(v.label || '').trim(),
+              color_hex: v.color_hex || null,
+              image: v.image || null,
+              sku: String(v.sku || '').trim() || null,
+              price: v.price !== '' && v.price !== null && v.price !== undefined && parseFloat(v.price) > 0 ? parseFloat(v.price) : null,
+              stock: v.stock !== '' && v.stock !== null && v.stock !== undefined ? Math.max(0, parseInt(v.stock, 10) || 0) : null,
+              active: v.active !== false,
             }))
         : [],
     };
@@ -693,6 +715,221 @@ export default function AdminProductForm() {
             )}
           </div>
           <Input label="EAN (codigo de barras)" value={form.ean} onChange={e => setForm({ ...form, ean: e.target.value })} placeholder="Ex: 7891234567890" data-testid="prod-ean" />
+        </div>
+
+        <div className="border border-indigo-200 rounded-xl p-4 bg-indigo-50/40 space-y-3" data-testid="product-variations-section">
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div>
+              <div className="font-bold text-sm text-indigo-950 flex items-center gap-2">
+                🎨 Variações do Produto (Cor, Tamanho, Tipo ou Personalizado)
+              </div>
+              <div className="text-xs text-indigo-800/80 mt-0.5">
+                Adicione opções de variação com <strong>foto específica</strong>. Ao clicar na variação na loja, a foto principal do produto é substituída automaticamente e a opção aparece discriminada nos detalhes do pedido.
+              </div>
+            </div>
+            <select
+              value={form.variation_type || ''}
+              onChange={(e) => {
+                const vt = e.target.value;
+                setForm(f => ({
+                  ...f,
+                  variation_type: vt,
+                  variation_type_label: vt === 'personalizado' ? (f.variation_type_label || '') : '',
+                  variations: vt && (!f.variations || f.variations.length === 0)
+                    ? [{ variation_id: `var_${Date.now().toString(36)}`, label: '', color_hex: '#FF6B00', image: '', sku: '', price: '', stock: '', active: true }]
+                    : (f.variations || []),
+                }));
+              }}
+              className="px-3 py-2 border border-indigo-300 rounded-lg text-sm bg-white font-medium text-txt-primary"
+              data-testid="variation-type-select"
+            >
+              <option value="">Sem variações</option>
+              <option value="cor">Cor</option>
+              <option value="tamanho">Tamanho</option>
+              <option value="tipo">Tipo</option>
+              <option value="personalizado">Personalizado</option>
+            </select>
+          </div>
+
+          {form.variation_type && (
+            <div className="space-y-3 pt-2 border-t border-indigo-200/70">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="text-xs font-bold text-txt-secondary block mb-1">
+                    {form.variation_type === 'personalizado' ? 'Nome do tipo de variação *' : 'Rótulo exibido na loja (opcional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={form.variation_type_label || ''}
+                    onChange={e => setForm(f => ({ ...f, variation_type_label: e.target.value }))}
+                    placeholder={
+                      form.variation_type === 'cor' ? 'Ex: Cor' :
+                      form.variation_type === 'tamanho' ? 'Ex: Tamanho / Volume' :
+                      form.variation_type === 'tipo' ? 'Ex: Tipo / Versão' :
+                      'Ex: Sabor, Fragrância, Dosagem...'
+                    }
+                    className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-white"
+                    data-testid="variation-type-label"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setForm(f => ({
+                      ...f,
+                      variations: [
+                        ...(f.variations || []),
+                        {
+                          variation_id: `var_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                          label: '',
+                          color_hex: '#FF6B00',
+                          image: '',
+                          sku: '',
+                          price: '',
+                          stock: '',
+                          active: true,
+                        },
+                      ],
+                    }))}
+                    data-testid="add-variation-btn"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Adicionar opção
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {(form.variations || []).map((v, idx) => {
+                  const updateVar = (patch) => {
+                    const next = [...(form.variations || [])];
+                    next[idx] = { ...next[idx], ...patch };
+                    setForm(f => ({ ...f, variations: next }));
+                  };
+                  const removeVar = () => {
+                    setForm(f => ({ ...f, variations: (f.variations || []).filter((_, i) => i !== idx) }));
+                  };
+                  const uploadVarImage = async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    if (file.size > 10 * 1024 * 1024) { toast.error('Imagem deve ter no máx 10MB'); return; }
+                    try {
+                      const opt = await optimizeImageFile(file, { maxWidth: 1200, maxHeight: 1200, quality: 0.84 });
+                      updateVar({ image: opt.dataUrl });
+                      toast.success(`Foto da variação otimizada (${opt.readableOptimized})`);
+                    } catch {
+                      toast.error('Erro ao otimizar imagem da variação');
+                    } finally {
+                      e.target.value = '';
+                    }
+                  };
+                  return (
+                    <div key={v.variation_id || idx} className="bg-white border border-indigo-200/80 rounded-xl p-3 flex flex-col md:flex-row gap-3 items-start md:items-center">
+                      {/* Foto da variação */}
+                      <div className="shrink-0 flex flex-col items-center gap-1">
+                        <div className="relative w-16 h-16 rounded-lg border border-border overflow-hidden bg-bg-secondary flex items-center justify-center group">
+                          {v.image ? (
+                            <>
+                              <img src={v.image} alt={v.label || 'Variação'} className="w-full h-full object-cover" />
+                              <button
+                                type="button"
+                                onClick={() => updateVar({ image: '' })}
+                                className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition"
+                                title="Remover foto"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          ) : (
+                            <label className="w-full h-full flex flex-col items-center justify-center cursor-pointer text-[10px] text-txt-secondary hover:text-brand-main">
+                              <Upload className="w-4 h-4 mb-0.5" />
+                              <span>Foto</span>
+                              <input type="file" accept="image/*" className="hidden" onChange={uploadVarImage} />
+                            </label>
+                          )}
+                        </div>
+                        {v.image && (
+                          <label className="text-[10px] text-brand-main font-semibold cursor-pointer hover:underline">
+                            Trocar
+                            <input type="file" accept="image/*" className="hidden" onChange={uploadVarImage} />
+                          </label>
+                        )}
+                      </div>
+
+                      {/* Campos da variação */}
+                      <div className="flex-1 grid grid-cols-1 sm:grid-cols-12 gap-2 w-full">
+                        {form.variation_type === 'cor' && (
+                          <div className="sm:col-span-2">
+                            <label className="text-[10px] font-bold text-txt-secondary block mb-0.5">Cor</label>
+                            <input
+                              type="color"
+                              value={v.color_hex || '#FF6B00'}
+                              onChange={e => updateVar({ color_hex: e.target.value })}
+                              className="w-full h-9 rounded border border-border cursor-pointer p-0.5 bg-white"
+                            />
+                          </div>
+                        )}
+                        <div className={form.variation_type === 'cor' ? 'sm:col-span-3' : 'sm:col-span-4'}>
+                          <label className="text-[10px] font-bold text-txt-secondary block mb-0.5">Opção *</label>
+                          <input
+                            type="text"
+                            value={v.label || ''}
+                            onChange={e => updateVar({ label: e.target.value })}
+                            placeholder={form.variation_type === 'cor' ? 'Ex: Azul Marinho' : form.variation_type === 'tamanho' ? 'Ex: 500ml / G' : 'Ex: Lavanda'}
+                            className="w-full px-2.5 py-1.5 border border-border rounded-lg text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="text-[10px] font-bold text-txt-secondary block mb-0.5">SKU (opc.)</label>
+                          <input
+                            type="text"
+                            value={v.sku || ''}
+                            onChange={e => updateVar({ sku: e.target.value })}
+                            placeholder="SKU var."
+                            className="w-full px-2.5 py-1.5 border border-border rounded-lg text-sm font-mono"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="text-[10px] font-bold text-txt-secondary block mb-0.5">Preço R$ (opc.)</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={v.price ?? ''}
+                            onChange={e => updateVar({ price: e.target.value })}
+                            placeholder="Usa base"
+                            className="w-full px-2.5 py-1.5 border border-border rounded-lg text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="text-[10px] font-bold text-txt-secondary block mb-0.5">Estoque (opc.)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            value={v.stock ?? ''}
+                            onChange={e => updateVar({ stock: e.target.value })}
+                            placeholder="Usa geral"
+                            className="w-full px-2.5 py-1.5 border border-border rounded-lg text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-1 flex items-end justify-end gap-1 pb-1">
+                          <button
+                            type="button"
+                            onClick={removeVar}
+                            className="p-2 text-red-500 hover:bg-red-50 rounded-lg transition"
+                            title="Remover variação"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="border border-border rounded-lg p-4 bg-bg-secondary/40">
