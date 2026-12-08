@@ -106,7 +106,7 @@ export default function ShippingCalculator({
       // Normaliza shape (pode vir do Correios OU do Melhor Envio)
       const normalized = opts.map((o, idx) => ({
         id: o.service_id || o.code || `opt_${idx}`,
-        name: o.service_name || o.name || 'Serviço',
+        name: o.service_name || o.name || o.label || 'Serviço',
         carrier: o.company_name || o.carrier || (o.provider === 'melhorenvio' ? '' : 'Correios'),
         price: Number(o.price || 0),
         original_price: Number(o.original_price || o.price || 0),
@@ -114,7 +114,7 @@ export default function ShippingCalculator({
         free_shipping_label: o.free_shipping_label,
         flat_shipping: !!o.flat_shipping,
         flat_shipping_label: o.flat_shipping_label,
-        delivery_days: o.delivery_days ?? o.delivery_time ?? o.prazo ?? null,
+        delivery_days: o.delivery_days ?? o.deadline_days ?? o.delivery_time ?? o.prazo ?? null,
         logo: o.company_picture || null,
         provider: o.provider || null,
       }));
@@ -127,18 +127,17 @@ export default function ShippingCalculator({
         pickupEligible: typeof r.pickup_eligible === 'boolean' ? r.pickup_eligible : undefined,
         pickupReason: r.pickup_reason || '',
       });
-      // Se tinha seleção antiga, revalida (o id ainda existe?)
-      if (selected && !normalized.find(o => o.id === selected.id)) {
+      // Revalida seleção antiga com os valores atualizados ou auto-seleciona a primeira opção disponível
+      const matchedPrev = selected ? normalized.find(o => o.id === selected.id) : null;
+      const nextSel = matchedPrev || (normalized.length ? normalized[0] : null);
+      if (nextSel) {
+        setSelected(nextSel);
+        saveSelectedShipping({ ...nextSel, cep: target }, userId);
+        onSelect && onSelect({ ...nextSel, cep: target });
+      } else {
         setSelected(null);
         saveSelectedShipping(null);
         onSelect && onSelect(null);
-      }
-      // Auto-seleciona a primeira/mais barata se nada estava selecionado
-      if (!selected && normalized.length) {
-        const first = normalized[0];
-        setSelected(first);
-        saveSelectedShipping({ ...first, cep: target }, userId);
-        onSelect && onSelect({ ...first, cep: target });
       }
     } catch (e) {
       setError(e?.message || 'Erro ao calcular frete');

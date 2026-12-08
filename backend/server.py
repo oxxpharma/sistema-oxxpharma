@@ -10203,19 +10203,39 @@ async def public_calculate_shipping(request: Request):
         flat_label = flat_info.get("label") or "Frete fixo promocional"
         opts_list = result.get("options") or []
         if opts_list:
-            for opt in opts_list:
-                opt["original_price"] = float(opt.get("price") or 0)
-                opt["price"] = flat_price
-                opt["flat_shipping"] = True
-                opt["flat_shipping_label"] = flat_label
+            # Quando ha frete fixo promocional ativo, exibe APENAS uma opcao (priorizando PAC)
+            pac_opt = next(
+                (
+                    o for o in opts_list
+                    if "pac" in str(o.get("label") or o.get("service_name") or o.get("name") or "").lower()
+                    or str(o.get("code") or o.get("service_id") or "") == "03298"
+                ),
+                None,
+            )
+            chosen = dict(pac_opt or min(opts_list, key=lambda o: float(o.get("price") or 0)))
+            svc_name = chosen.get("service_name") or chosen.get("name") or chosen.get("label") or "PAC"
+            dl_days = chosen.get("delivery_days") if chosen.get("delivery_days") is not None else chosen.get("deadline_days")
+            chosen["original_price"] = float(chosen.get("price") or 0)
+            chosen["price"] = flat_price
+            chosen["flat_shipping"] = True
+            chosen["flat_shipping_label"] = flat_label
+            chosen["service_name"] = svc_name
+            chosen["name"] = svc_name
+            chosen["label"] = svc_name
+            if not chosen.get("carrier") and not chosen.get("company_name"):
+                chosen["carrier"] = "Correios"
+            if dl_days is not None:
+                chosen["delivery_days"] = dl_days
+            result["options"] = [chosen]
         else:
             result["options"] = [{
-                "service_id": "flat_promo",
-                "code": "flat_promo",
-                "service_name": flat_label,
-                "name": flat_label,
-                "company_name": "Promocional",
-                "carrier": "Promocional",
+                "service_id": "flat_promo_pac",
+                "code": "03298",
+                "service_name": "PAC",
+                "name": "PAC",
+                "label": "PAC",
+                "company_name": "Correios",
+                "carrier": "Correios",
                 "price": flat_price,
                 "original_price": flat_price,
                 "flat_shipping": True,
