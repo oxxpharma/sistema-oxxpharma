@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { api } from '../lib/api';
-import { useAuth } from './AuthContext';
+import { useAuth, saveCustomerHint } from './AuthContext';
 
 const CartContext = createContext(null);
 
@@ -8,6 +8,7 @@ const GUEST_KEY = 'oxx_guest_cart';
 const VISITOR_SID_KEY = 'oxx_visitor_sid';
 const CUSTOMER_HINT_KEY = 'oxx_customer_hint_v1';
 const SHIPPING_CACHE_KEY = 'oxx_selected_shipping_v1';
+const GUEST_LEAD_DISMISSED_KEY = 'oxx_guest_lead_dismissed_v1';
 
 function getOrCreateVisitorSid() {
   try {
@@ -76,6 +77,8 @@ export function CartProvider({ children }) {
   const { isAuthenticated, user, impersonating } = useAuth();
   const [cart, setCart] = useState({ items: [], subtotal: 0, count: 0 });
   const [loading, setLoading] = useState(false);
+  const [showGuestLeadModal, setShowGuestLeadModal] = useState(false);
+  const [hintVersion, setHintVersion] = useState(0);
   const trackTimerRef = useRef(null);
   const lastTrackedSigRef = useRef('');
 
@@ -212,7 +215,9 @@ export function CartProvider({ children }) {
     const sig = JSON.stringify({
       s: sid,
       u: user?.user_id || '',
+      n: payload.customer_name || '',
       e: payload.customer_email || '',
+      p: payload.customer_phone || '',
       c: payload.cep || '',
       items: payload.items.map(i => `${i.product_id}:${i.variation_id || ''}:${i.quantity}`),
     });
@@ -227,7 +232,68 @@ export function CartProvider({ children }) {
     return () => {
       if (trackTimerRef.current) clearTimeout(trackTimerRef.current);
     };
-  }, [cart, user?.user_id, user?.name, user?.email, user?.phone, impersonating]);
+  }, [cart, user?.user_id, user?.name, user?.email, user?.phone, impersonating, hintVersion]);
+
+  // Fecha modal de captura automaticamente se o visitante fizer login
+  useEffect(() => {
+    if (isAuthenticated && showGuestLeadModal) {
+      setShowGuestLeadModal(false);
+    }
+  }, [isAuthenticated, showGuestLeadModal]);
+
+  const maybePromptGuestLead = () => {
+    if (isAuthenticated || impersonating) return;
+    try {
+      if (sessionStorage.getItem(GUEST_LEAD_DISMISSED_KEY) === '1') return;
+      const hint = readCustomerHint();
+      if (hint?.name && hint?.email) return;
+      setShowGuestLeadModal(true);
+    } catch { /* ignore */ }
+  };
+
+  const dismissGuestLead = () => {
+    try { sessionStorage.setItem(GUEST_LEAD_DISMISSED_KEY, '1'); } catch { /* ignore */ }
+    setShowGuestLeadModal(false);
+  };
+
+  const submitGuestLead = async ({ name, email, phone }) => {
+    saveCustomerHint({ name, email, phone });
+    setShowGuestLeadModal(false);
+    setHintVersion(v => v + 1);
+    // Dispara imediatamente o envio do carrinho abandonado com os dados recem informados
+    try {
+      if (cart?.items?.length > 0) {
+        const ship = readShippingHint();
+        const utms = readUtms();
+        const sid = getOrCreateVisitorSid();
+        await api.post('/api/abandoned-carts/track', {
+          session_id: sid,
+          items: cart.items.map(i => ({
+            product_id: i.product_id,
+            name: i.name,
+            price: Number(i.price || 0),
+            quantity: Number(i.quantity || 1),
+            image: i.image || null,
+            variation_id: i.variation_id || null,
+            variation_label: i.variation_label || null,
+          })),
+          subtotal: Number(cart.subtotal || 0),
+          customer_name: name,
+          customer_email: email,
+          customer_phone: phone || undefined,
+          cep: ship.cep,
+          city: ship.city,
+          state: ship.state,
+          last_page: window.location.pathname + window.location.search,
+          referrer: document.referrer || undefined,
+          ...utms,
+          screen: `${window.screen?.width || 0}x${window.screen?.height || 0}`,
+          language: navigator.language || undefined,
+          timezone_name: Intl.DateTimeFormat?.().resolvedOptions?.().timeZone || undefined,
+        });
+      }
+    } catch { /* fallback debounced effect still tracks */ }
+  };
 
   const addItem = async (product_id, quantity = 1, variation_id = null) => {
     if (isAuthenticated) {
@@ -243,6 +309,7 @@ export function CartProvider({ children }) {
     else guest.push({ product_id, quantity, ...(variation_id ? { variation_id } : {}) });
     setGuestCart(guest);
     await refresh();
+    maybePromptGuestLead();
   };
 
   const updateItem = async (product_id, quantity, variation_id = null) => {
@@ -280,7 +347,10 @@ export function CartProvider({ children }) {
   const clear = () => setCart({ items: [], subtotal: 0, count: 0 });
 
   return (
-    <CartContext.Provider value={{ cart, loading, refresh, addItem, updateItem, removeItem, clear }}>
+    <CartContext.Provider value={{
+      cart, loading, refresh, addItem, updateItem, removeItem, clear,
+      showGuestLeadModal, submitGuestLead, dismissGuestLead,
+    }}>
       {children}
     </CartContext.Provider>
   );
