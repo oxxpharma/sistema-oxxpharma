@@ -4240,6 +4240,243 @@ async def admin_backfill_missing_orders(request: Request, user: dict = Depends(r
     return stats
 
 
+async def _build_order_maxx_items_status(db, order: dict) -> dict:
+    """Retorna o status de pontuação Maxx item a item de um pedido."""
+    order_id = order["order_id"]
+    logs = await db.points_log.find({"order_id": order_id}, {"_id": 0}).to_list(500)
+    logs_by_prod: Dict[str, List[dict]] = {}
+    all_log_ids: List[str] = []
+    for lg in logs:
+        pid = lg.get("product_id")
+        if pid:
+            logs_by_prod.setdefault(pid, []).append(lg)
+        if lg.get("log_id"):
+            all_log_ids.append(lg["log_id"])
+
+    # Último erro registrado em maxx_logs para cada point_log_id deste pedido
+    error_by_log_id: Dict[str, dict] = {}
+    if all_log_ids:
+        m_logs = await db.maxx_logs.find(
+            {"point_log_ids": {"$in": all_log_ids}, "success": False},
+            {"_id": 0, "point_log_ids": 1, "error": 1, "status_code": 1, "created_at": 1},
+        ).sort("created_at", -1).to_list(100)
+        for ml in m_logs:
+            for lid in (ml.get("point_log_ids") or []):
+                if lid not in error_by_log_id:
+                    error_by_log_id[lid] = ml
+
+    item_pids = [it.get("product_id") for it in (order.get("items") or []) if it.get("product_id")]
+    prods_map: Dict[str, dict] = {}
+    if item_pids:
+        async for p in db.products.find({"product_id": {"$in": item_pids}}, {"_id": 0, "product_id": 1, "points_value": 1}):
+            prods_map[p["product_id"]] = p
+
+    items_status: Dict[str, dict] = {}
+    for it in (order.get("items") or []):
+        pid = it.get("product_id")
+        if not pid:
+            continue
+        qty = int(it.get("quantity") or 1)
+        prod_doc = prods_map.get(pid) or {}
+        pv_item = float(it.get("points_value") or 0)
+        pv_prod = float(prod_doc.get("points_value") or 0)
+        pv = pv_item if pv_item > 0 else pv_prod
+        expected_total = round(pv * qty, 2)
+
+        p_logs = logs_by_prod.get(pid) or []
+        sent_logs = [l for l in p_logs if l.get("sent_to_maxx") or l.get("applied_externally")]
+        sent_at_vals = [l.get("sent_to_maxx_at") or l.get("applied_at") for l in sent_logs if (l.get("sent_to_maxx_at") or l.get("applied_at"))]
+        last_sent_at = max(sent_at_vals) if sent_at_vals else None
+
+        last_err = None
+        for l in p_logs:
+            if l.get("log_id") in error_by_log_id:
+                err_doc = error_by_log_id[l["log_id"]]
+                last_err = err_doc.get("error") or (f"HTTP {err_doc.get('status_code')}" if err_doc.get("status_code") else None)
+                break
+
+        logged_points_total = sum(float(l.get("points_total") or 0) for l in p_logs if l.get("source") != "team1_indicated")
+        effective_points = round(logged_points_total, 2) if logged_points_total > 0 else expected_total
+
+        items_status[pid] = {
+            "product_id": pid,
+            "points_per_unit": pv,
+            "points_total": effective_points,
+            "has_points": effective_points > 0,
+            "has_logs": len(p_logs) > 0,
+            "sent_to_maxx": len(sent_logs) > 0,
+            "sent_at": last_sent_at,
+            "logs_count": len(p_logs),
+            "sent_logs_count": len(sent_logs),
+            "last_error": last_err,
+            "recipients": [
+                {
+                    "log_id": l.get("log_id"),
+                    "user_name": l.get("user_name"),
+                    "external_id": l.get("user_external_id"),
+                    "points_total": float(l.get("points_total") or 0),
+                    "source": l.get("source") or "buyer",
+                    "sent_to_maxx": bool(l.get("sent_to_maxx") or l.get("applied_externally")),
+                    "sent_at": l.get("sent_to_maxx_at") or l.get("applied_at"),
+                }
+                for l in p_logs
+            ],
+        }
+
+    cfg = await maxx_service.get_config(db)
+    return {
+        "ok": True,
+        "order_id": order_id,
+        "maxx_enabled": bool(cfg.get("maxx_enabled")),
+        "skip_points": bool(order.get("skip_points")),
+        "skip_maxx_sync": bool(order.get("skip_maxx_sync")),
+        "items_status": items_status,
+    }
+
+
+@app.get("/api/admin/orders/{order_id}/maxx-points")
+async def admin_get_order_maxx_points(request: Request, order_id: str, user: dict = Depends(require_admin())):
+    """Consulta o status de envio de pontuação Maxx para cada produto do pedido."""
+    db = request.app.db
+    o = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Pedido não encontrado")
+    return await _build_order_maxx_items_status(db, o)
+
+
+@app.post("/api/admin/orders/{order_id}/items/{product_id}/resend-maxx")
+async def admin_resend_item_maxx_points(
+    request: Request,
+    order_id: str,
+    product_id: str,
+    user: dict = Depends(require_admin()),
+):
+    """Envia ou reenvia para a integração Maxx a pontuação referente APENAS a um produto específico do pedido."""
+    db = request.app.db
+    body = {}
+    try:
+        body = await request.json() or {}
+    except Exception:
+        body = {}
+    confirm_already_sent = bool(body.get("confirm_already_sent"))
+
+    o = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=404, detail="Pedido não encontrado")
+
+    matching_items = [it for it in (o.get("items") or []) if it.get("product_id") == product_id]
+    if not matching_items:
+        raise HTTPException(status_code=404, detail="Produto não encontrado neste pedido")
+
+    cfg = await maxx_service.get_config(db)
+    if not cfg.get("maxx_enabled"):
+        raise HTTPException(status_code=400, detail="A integração com a Maxx está desabilitada nas configurações.")
+    if not (cfg.get("maxx_api_url") or "").strip():
+        raise HTTPException(status_code=400, detail="URL da API Maxx não configurada.")
+
+    target_logs = await db.points_log.find(
+        {"order_id": order_id, "product_id": product_id},
+        {"_id": 0},
+    ).to_list(100)
+
+    # Se ainda não existem logs de pontos para este produto neste pedido, gera apenas para ele
+    if not target_logs:
+        prod_doc = await db.products.find_one({"product_id": product_id}, {"_id": 0, "points_value": 1}) or {}
+        order_user = await db.users.find_one({"user_id": o["user_id"]}, {"_id": 0, "password_hash": 0})
+        if not order_user:
+            raise HTTPException(status_code=404, detail="Cliente do pedido não encontrado")
+
+        _order_tenant = o.get("tenant") or tenant_service.DEFAULT_TENANT
+        new_logs = []
+        for it in matching_items:
+            pv = float(it.get("points_value") or prod_doc.get("points_value") or 0)
+            if pv <= 0:
+                continue
+            qty = int(it.get("quantity") or 1)
+            total_points = round(pv * qty, 2)
+            new_logs.append({
+                "log_id": gen_id("pts_"),
+                "user_id": order_user["user_id"],
+                "user_name": order_user.get("name"),
+                "user_email": order_user.get("email"),
+                "user_external_id": order_user.get("external_id"),
+                "order_id": order_id,
+                "product_id": product_id,
+                "product_name": it.get("name"),
+                "quantity": qty,
+                "points_per_unit": pv,
+                "points_total": total_points,
+                "registered_at": now_iso(),
+                "applied_externally": False,
+                "tenant": _order_tenant,
+            })
+
+        sponsor_id = order_user.get("sponsor_id")
+        if new_logs and sponsor_id:
+            sponsor = await db.users.find_one({"user_id": sponsor_id}, {"_id": 0, "password_hash": 0})
+            if sponsor and sponsor.get("network_type") == NETWORK_1:
+                for it in matching_items:
+                    pv = float(it.get("points_value") or prod_doc.get("points_value") or 0)
+                    if pv <= 0:
+                        continue
+                    qty = int(it.get("quantity") or 1)
+                    total_points = round(pv * qty, 2)
+                    new_logs.append({
+                        "log_id": gen_id("pts_"),
+                        "user_id": sponsor["user_id"],
+                        "user_name": sponsor.get("name"),
+                        "user_email": sponsor.get("email"),
+                        "user_external_id": sponsor.get("external_id"),
+                        "order_id": order_id,
+                        "product_id": product_id,
+                        "product_name": it.get("name"),
+                        "quantity": qty,
+                        "points_per_unit": pv,
+                        "points_total": total_points,
+                        "registered_at": now_iso(),
+                        "applied_externally": False,
+                        "source": "team1_indicated",
+                        "indicated_user_id": order_user["user_id"],
+                        "indicated_user_name": order_user.get("name"),
+                        "tenant": _order_tenant,
+                    })
+
+        if not new_logs:
+            raise HTTPException(status_code=400, detail="Este produto não possui pontuação configurada (0 pts).")
+
+        await db.points_log.insert_many(new_logs)
+        target_logs = new_logs
+    else:
+        already_sent = any(l.get("sent_to_maxx") or l.get("applied_externally") for l in target_logs)
+        if already_sent and not confirm_already_sent:
+            raise HTTPException(
+                status_code=409,
+                detail="A pontuação deste produto já foi enviada para a Maxx. Confirme para reenviar.",
+            )
+
+    res = await maxx_service.send_points(db, target_logs, kind="manual_item_resend")
+    if res.get("success"):
+        log_ids = [l["log_id"] for l in target_logs if l.get("log_id")]
+        if log_ids:
+            await db.points_log.update_many(
+                {"log_id": {"$in": log_ids}},
+                {
+                    "$set": {"last_manual_resend_at": now_iso(), "last_manual_resend_by": user.get("email")},
+                    "$inc": {"manual_resend_count": 1},
+                },
+            )
+
+    refreshed = await _build_order_maxx_items_status(db, o)
+    return {
+        "ok": bool(res.get("success")),
+        "success": bool(res.get("success")),
+        "sent_count": res.get("sent_count", 0),
+        "status_code": res.get("status_code"),
+        "error": res.get("error"),
+        "item_status": refreshed["items_status"].get(product_id),
+    }
+
+
 @app.post("/api/admin/orders/{order_id}/resend-invoice")
 async def admin_resend_invoice_email(request: Request, order_id: str, user: dict = Depends(require_admin())):
     """Iter 46: reenvia o e-mail de fatura detalhada (mesmo template

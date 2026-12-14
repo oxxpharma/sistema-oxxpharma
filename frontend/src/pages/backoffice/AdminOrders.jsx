@@ -89,6 +89,61 @@ export default function AdminOrders() {
   const [writeoffConfig, setWriteoffConfig] = useState(null);
   const [showWriteoffModal, setShowWriteoffModal] = useState(false);
   const [runningWriteoff, setRunningWriteoff] = useState(false);
+  // Status de pontuacao Maxx por item no modal de detalhes
+  const [maxxPointsData, setMaxxPointsData] = useState(null);
+  const [loadingMaxxPoints, setLoadingMaxxPoints] = useState(false);
+  const [sendingMaxxItem, setSendingMaxxItem] = useState(null);
+
+  const loadMaxxPointsForOrder = async (orderId) => {
+    if (!orderId) { setMaxxPointsData(null); return; }
+    setLoadingMaxxPoints(true);
+    try {
+      const r = await api.get(`/api/admin/orders/${orderId}/maxx-points`);
+      setMaxxPointsData(r);
+    } catch {
+      setMaxxPointsData(null);
+    } finally {
+      setLoadingMaxxPoints(false);
+    }
+  };
+
+  useEffect(() => {
+    if (selected?.order_id) {
+      loadMaxxPointsForOrder(selected.order_id);
+    } else {
+      setMaxxPointsData(null);
+    }
+  }, [selected?.order_id]);
+
+  const handleResendItemMaxx = async (item, itemStatus) => {
+    if (!selected?.order_id || !item?.product_id) return;
+    const alreadySent = Boolean(itemStatus?.sent_to_maxx);
+    const pts = itemStatus?.points_total ?? (Number(item.points_value || 0) * Number(item.quantity || 1));
+    if (alreadySent) {
+      const whenTxt = itemStatus?.sent_at ? ` em ${formatDateTime(itemStatus.sent_at)}` : '';
+      const ok = window.confirm(
+        `A pontuação de ${pts} pts do produto "${item.name}" JÁ foi enviada para a integração Maxx${whenTxt}.\n\n` +
+        `Deseja confirmar e reenviar a pontuação SOMENTE deste produto?`
+      );
+      if (!ok) return;
+    }
+    setSendingMaxxItem(item.product_id);
+    try {
+      const r = await api.post(`/api/admin/orders/${selected.order_id}/items/${item.product_id}/resend-maxx`, {
+        confirm_already_sent: alreadySent,
+      });
+      if (r.success) {
+        toast.success(`Pontuação do produto "${item.name}" enviada para a Maxx!`);
+      } else {
+        toast.error(r.error || 'A Maxx retornou erro ao enviar a pontuação');
+      }
+      await loadMaxxPointsForOrder(selected.order_id);
+    } catch (err) {
+      toast.error(err.message || 'Erro ao enviar pontuação para a Maxx');
+    } finally {
+      setSendingMaxxItem(null);
+    }
+  };
 
   const loadWriteoffConfig = async () => {
     try {
@@ -743,6 +798,79 @@ export default function AdminOrders() {
                           </div>
                         </div>
                       )}
+
+                      {/* Status da pontuação Maxx por item */}
+                      {(() => {
+                        const st = maxxPointsData?.items_status?.[it.product_id];
+                        const pts = st ? st.points_total : Math.round((Number(it.points_value || 0) * Number(it.quantity || 1)) * 100) / 100;
+                        const sent = Boolean(st?.sent_to_maxx);
+                        const hasPts = st ? st.has_points : pts > 0;
+                        const isSending = sendingMaxxItem === it.product_id;
+
+                        return (
+                          <div className="pt-2 mt-1 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {loadingMaxxPoints && !st ? (
+                                <span className="text-[11px] text-txt-secondary inline-flex items-center gap-1">
+                                  <Loader2 className="w-3 h-3 animate-spin" /> Verificando pontuação Maxx...
+                                </span>
+                              ) : !hasPts ? (
+                                <span className="text-[11px] text-txt-secondary bg-white px-2 py-0.5 rounded border border-border">
+                                  Sem pontuação Maxx (0 pts)
+                                </span>
+                              ) : sent ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                    ✓ Pontuação Maxx enviada ({pts} pts)
+                                  </span>
+                                  {st.sent_at && (
+                                    <span className="text-[11px] text-txt-secondary">
+                                      em {formatDateTime(st.sent_at)}
+                                    </span>
+                                  )}
+                                  {st.recipients?.some(r => r.source === 'team1_indicated') && (
+                                    <span className="text-[10px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200">
+                                      + espelho Equipe 1
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                    ⏳ Pontuação Maxx não enviada ({pts} pts)
+                                  </span>
+                                  {st?.last_error && (
+                                    <span className="text-[11px] text-red-600 font-medium truncate max-w-[240px]" title={st.last_error}>
+                                      Erro: {st.last_error}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+
+                            {hasPts && (
+                              <button
+                                type="button"
+                                disabled={isSending || loadingMaxxPoints}
+                                onClick={() => handleResendItemMaxx(it, st)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition disabled:opacity-50 ${
+                                  sent
+                                    ? 'bg-white hover:bg-amber-50 text-amber-800 border-amber-300'
+                                    : 'bg-brand-main hover:bg-orange-600 text-white border-brand-main'
+                                }`}
+                                data-testid={`resend-maxx-item-${it.product_id}`}
+                              >
+                                {isSending ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="w-3 h-3" />
+                                )}
+                                {sent ? 'Reenviar pontuação' : 'Enviar pontuação'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   ))}
                 </div>
