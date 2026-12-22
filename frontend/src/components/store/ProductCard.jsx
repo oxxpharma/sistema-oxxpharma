@@ -6,6 +6,7 @@ import { useCart } from '../../contexts/CartContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
 import { canSeeProductPoints, formatPointsLabel } from '../../lib/pointsVisibility';
+import { computeInstallmentDisplay } from '../../lib/installments';
 import { toast } from 'sonner';
 
 const PLACEHOLDER = 'https://images.unsplash.com/photo-1587854692152-cbe660dbde88?w=400';
@@ -86,30 +87,75 @@ export default function ProductCard({ product }) {
               : (tierApplied.label || 'Preço especial')}
           </div>
         )}
-        <div className="mt-3 flex items-baseline gap-2">
-          <span
-            className="font-sans font-bold text-txt-primary"
-            style={{ fontSize: `${settings?.product_card_price_px || 18}px` }}
-          >
-            {formatCurrency(effective)}
-          </span>
-          {hasDiscount && (
-            <span
-              className="text-txt-secondary line-through"
-              style={{ fontSize: `${settings?.product_card_strike_px || 12}px` }}
-            >
-              {formatCurrency(product.price)}
-            </span>
-          )}
-          {!hasDiscount && tierApplied && original > effective && (
-            <span
-              className="text-txt-secondary line-through"
-              style={{ fontSize: `${settings?.product_card_strike_px || 12}px` }}
-            >
-              {formatCurrency(original)}
-            </span>
-          )}
-        </div>
+        {(() => {
+          const inst = computeInstallmentDisplay(effective, settings);
+          const pricePx = settings?.product_card_price_px || 18;
+          const strikePx = settings?.product_card_strike_px || 12;
+          if (inst.showInstallments) {
+            return (
+              <div className="mt-3">
+                <div
+                  className="font-sans font-bold text-txt-primary leading-tight"
+                  style={{ fontSize: `${pricePx}px` }}
+                  data-testid={`product-installment-price-${product.product_id}`}
+                >
+                  {inst.count}x de {formatCurrency(inst.installmentValue)}
+                  {inst.interestFree && <span className="font-semibold text-emerald-700 text-[0.78em] ml-1">sem juros</span>}
+                </div>
+                <div className="mt-0.5 flex items-baseline gap-2 flex-wrap">
+                  <span
+                    className="text-txt-secondary font-semibold"
+                    style={{ fontSize: `${Math.max(11, strikePx)}px` }}
+                  >
+                    {formatCurrency(effective)} {inst.cashLabel}
+                  </span>
+                  {hasDiscount && (
+                    <span
+                      className="text-txt-secondary/80 line-through"
+                      style={{ fontSize: `${strikePx}px` }}
+                    >
+                      {formatCurrency(product.price)}
+                    </span>
+                  )}
+                  {!hasDiscount && tierApplied && original > effective && (
+                    <span
+                      className="text-txt-secondary/80 line-through"
+                      style={{ fontSize: `${strikePx}px` }}
+                    >
+                      {formatCurrency(original)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          }
+          return (
+            <div className="mt-3 flex items-baseline gap-2">
+              <span
+                className="font-sans font-bold text-txt-primary"
+                style={{ fontSize: `${pricePx}px` }}
+              >
+                {formatCurrency(effective)}
+              </span>
+              {hasDiscount && (
+                <span
+                  className="text-txt-secondary line-through"
+                  style={{ fontSize: `${strikePx}px` }}
+                >
+                  {formatCurrency(product.price)}
+                </span>
+              )}
+              {!hasDiscount && tierApplied && original > effective && (
+                <span
+                  className="text-txt-secondary line-through"
+                  style={{ fontSize: `${strikePx}px` }}
+                >
+                  {formatCurrency(original)}
+                </span>
+              )}
+            </div>
+          );
+        })()}
         {/* Iter 39: preco do clube de beneficios visivel para todos */}
         {typeof product.club_price === 'number' && product.club_price > 0 && product.club_price < effective && (
           <div

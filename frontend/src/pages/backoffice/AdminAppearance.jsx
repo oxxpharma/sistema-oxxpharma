@@ -1328,6 +1328,95 @@ export default function AdminAppearance() {
             />
           </Card>
 
+          <Card title="Exibição de Parcelamento (Vitrine e Página do Produto)">
+            <p className="text-xs text-txt-secondary -mt-1 mb-3">
+              Quando ativo, exibe o valor parcelado como destaque principal (ex: <strong>6x de R$ 21,65 sem juros</strong>) e o valor à vista logo abaixo em tamanho menor.
+            </p>
+            <div className="space-y-3">
+              <label className="flex items-center gap-2.5 text-sm font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={s.installments_display_enabled !== false}
+                  onChange={(e) => set('installments_display_enabled', e.target.checked)}
+                  className="w-4 h-4 accent-brand-main"
+                  data-testid="installments-display-enabled"
+                />
+                Exibir parcelamento como preço principal nos cards e página do produto
+              </label>
+
+              {s.installments_display_enabled !== false && (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-xs font-bold block mb-1">Parcelas máximas</label>
+                      <select
+                        value={s.installments_max_count ?? 6}
+                        onChange={(e) => set('installments_max_count', parseInt(e.target.value, 10) || 6)}
+                        className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-white"
+                        data-testid="installments-max-count"
+                      >
+                        {[2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
+                          <option key={n} value={n}>{n}x</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold block mb-1">Parcela mínima (R$ opc.)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={s.installments_min_value ?? 0}
+                        onChange={(e) => set('installments_min_value', parseFloat(e.target.value) || 0)}
+                        placeholder="0 (sem mínimo)"
+                        className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold block mb-1">Rótulo do valor à vista</label>
+                      <input
+                        type="text"
+                        value={s.installments_cash_label ?? 'à vista'}
+                        onChange={(e) => set('installments_cash_label', e.target.value)}
+                        placeholder="à vista"
+                        className="w-full px-3 py-2 border border-border rounded-lg text-sm bg-white"
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={s.installments_interest_free !== false}
+                      onChange={(e) => set('installments_interest_free', e.target.checked)}
+                      className="w-4 h-4 accent-brand-main"
+                    />
+                    Adicionar texto "sem juros"
+                  </label>
+                  <div className="p-3 rounded-xl bg-bg-secondary border border-border text-xs">
+                    <div className="text-[10px] uppercase tracking-wider text-txt-secondary font-bold mb-1">Prévia em um produto de R$ 129,90:</div>
+                    {(() => {
+                      const maxN = Math.max(2, parseInt(s.installments_max_count ?? 6, 10) || 6);
+                      const minV = Number(s.installments_min_value || 0);
+                      const cnt = minV > 0 ? Math.max(1, Math.min(maxN, Math.floor(129.9 / minV))) : maxN;
+                      const val = (129.9 / cnt).toFixed(2).replace('.', ',');
+                      return (
+                        <div>
+                          <div className="text-base font-bold text-txt-primary">
+                            {cnt}x de R$ {val}{' '}
+                            {s.installments_interest_free !== false && <span className="text-emerald-700 font-semibold text-xs">sem juros</span>}
+                          </div>
+                          <div className="text-[11px] text-txt-secondary font-semibold">
+                            R$ 129,90 {s.installments_cash_label ?? 'à vista'}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </>
+              )}
+            </div>
+          </Card>
+
           <Card title="Tamanho da fonte dos textos do produto (vitrine)">
             <p className="text-xs text-txt-secondary -mt-1 mb-3">
               Ajuste o tamanho das letras em pixels. Vale para todos os cards de produto na loja pública.

@@ -9,6 +9,7 @@ import { useCart } from '../../contexts/CartContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
 import { canSeeProductPoints, formatPointsLabel } from '../../lib/pointsVisibility';
+import { computeInstallmentDisplay } from '../../lib/installments';
 import { evaluateFreeShipping } from '../../lib/freeShipping';
 import FreeShippingProgress from '../../components/store/FreeShippingProgress';
 import TrustBar from '../../components/store/TrustBar';
@@ -300,11 +301,37 @@ export default function ProductDetails() {
             <p className="text-sm text-txt-secondary mt-3 leading-relaxed">{product.description}</p>
           )}
           
-          <div className="mt-6 flex items-baseline gap-3">
-            <span className="font-heading font-black text-4xl text-txt-primary" data-testid="product-price">{formatCurrency(price)}</span>
-            {hasDiscount && <span className="text-base text-txt-secondary line-through">{formatCurrency(product.price)}</span>}
-            {!hasDiscount && tierApplied && original > price && <span className="text-base text-txt-secondary line-through">{formatCurrency(original)}</span>}
-          </div>
+          {(() => {
+            const inst = computeInstallmentDisplay(price, settings);
+            if (inst.showInstallments) {
+              return (
+                <div className="mt-6">
+                  <div className="flex items-baseline gap-2 flex-wrap">
+                    <span className="font-heading font-black text-3xl md:text-4xl text-txt-primary" data-testid="product-price">
+                      {inst.count}x de {formatCurrency(inst.installmentValue)}
+                    </span>
+                    {inst.interestFree && (
+                      <span className="text-lg md:text-xl font-bold text-emerald-700">sem juros</span>
+                    )}
+                  </div>
+                  <div className="mt-1 flex items-baseline gap-2.5 flex-wrap">
+                    <span className="text-base font-bold text-txt-secondary">
+                      {formatCurrency(price)} {inst.cashLabel}
+                    </span>
+                    {hasDiscount && <span className="text-sm text-txt-secondary/80 line-through">{formatCurrency(product.price)}</span>}
+                    {!hasDiscount && tierApplied && original > price && <span className="text-sm text-txt-secondary/80 line-through">{formatCurrency(original)}</span>}
+                  </div>
+                </div>
+              );
+            }
+            return (
+              <div className="mt-6 flex items-baseline gap-3">
+                <span className="font-heading font-black text-4xl text-txt-primary" data-testid="product-price">{formatCurrency(price)}</span>
+                {hasDiscount && <span className="text-base text-txt-secondary line-through">{formatCurrency(product.price)}</span>}
+                {!hasDiscount && tierApplied && original > price && <span className="text-base text-txt-secondary line-through">{formatCurrency(original)}</span>}
+              </div>
+            );
+          })()}
           {tierApplied && (
             <div className="mt-1 inline-block text-[11px] uppercase tracking-wider bg-brand-light text-brand-main rounded-full px-2.5 py-1 font-bold">
               {tierApplied.label || 'Preço especial para você'}

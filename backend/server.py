@@ -11083,6 +11083,12 @@ DEFAULT_SITE_SETTINGS = {
     "points_visibility_mode": "none",
     "points_visibility_audiences": [],
     "points_visibility_label": "pontos",
+    # ============ Exibição de Parcelamento nos Cards e Página do Produto ============
+    "installments_display_enabled": True,
+    "installments_max_count": 6,
+    "installments_interest_free": True,
+    "installments_min_value": 0.0,
+    "installments_cash_label": "à vista",
     "logo_sizes": {
         "store_header":         {"height": 40, "max_width": 180},
         "store_header_mobile":  {"height": 32, "max_width": 140},
