@@ -517,7 +517,45 @@ def _extract_zip_code(order: Dict[str, Any], address: Dict[str, Any], user: Opti
     return "00000-000"
 
 
-def _build_outbound_payload(order: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+async def _load_opery_products_map(db, order: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Carrega produtos do pedido e eventuais componentes de kits para garantir
+    expansão completa dos SKUs individuais no payload enviado para a Opery."""
+    pids = set()
+    for it in (order.get("items") or []):
+        if it.get("product_id"):
+            pids.add(str(it["product_id"]))
+        for ki in (it.get("kit_items") or []):
+            if isinstance(ki, dict) and ki.get("product_id"):
+                pids.add(str(ki["product_id"]))
+    if not pids:
+        return {}
+    pmap: Dict[str, Dict[str, Any]] = {}
+    async for p in db.products.find(
+        {"product_id": {"$in": list(pids)}},
+        {"_id": 0, "product_id": 1, "name": 1, "sku": 1, "price": 1, "discount_price": 1, "ncm": 1, "cfop": 1, "is_kit": 1, "kit_items": 1},
+    ):
+        pmap[p["product_id"]] = p
+    # Caso algum kit legado não tinha kit_items snapshotado no pedido, busca também os componentes dele
+    extra_pids = set()
+    for p in pmap.values():
+        if p.get("is_kit"):
+            for ki in (p.get("kit_items") or []):
+                if isinstance(ki, dict) and ki.get("product_id") and str(ki["product_id"]) not in pmap:
+                    extra_pids.add(str(ki["product_id"]))
+    if extra_pids:
+        async for p in db.products.find(
+            {"product_id": {"$in": list(extra_pids)}},
+            {"_id": 0, "product_id": 1, "name": 1, "sku": 1, "price": 1, "discount_price": 1, "ncm": 1, "cfop": 1},
+        ):
+            pmap[p["product_id"]] = p
+    return pmap
+
+
+def _build_outbound_payload(
+    order: Dict[str, Any],
+    user: Optional[Dict[str, Any]] = None,
+    products_map: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """Constroi o payload no formato que a Opery ira consumir para emissao de NF-e.
 
     Documentado em /app/memory/OPERY_INTEGRATION_SPEC.md (e backend/opery_docs.md).
@@ -525,8 +563,13 @@ def _build_outbound_payload(order: Dict[str, Any], user: Optional[Dict[str, Any]
     de desconto automaticas, voucher e bonus de garantia) tanto no bloco `totals`
     quanto rateados proporcionalmente em cada item (`discount` / `net_total`),
     mantendo a invariante fiscal SEFAZ: subtotal - discount + shipping == total.
+
+    Produtos marcados como Kit (`is_kit=True` + `kit_items`) são automaticamente
+    desmembrados em seus itens componentes individuais, enviando o SKU de cada
+    item separado (e nunca o SKU do kit).
     """
     user = user or {}
+    products_map = products_map or {}
     address = order.get("shipping_address") or {}
 
     raw_items = order.get("items") or []
@@ -538,11 +581,68 @@ def _build_outbound_payload(order: Dict[str, Any], user: Optional[Dict[str, Any]
         raw_line = it.get("subtotal") if it.get("subtotal") is not None else it.get("total")
         line_total = round(float(raw_line) if raw_line is not None else (unit_price * qty), 2)
         items_gross_sum = round(items_gross_sum + line_total, 2)
+
+        prod_doc = products_map.get(it.get("product_id") or "") or {}
+        is_kit = bool(it.get("is_kit") or prod_doc.get("is_kit"))
+        kit_items = it.get("kit_items") if (isinstance(it.get("kit_items"), list) and len(it.get("kit_items")) > 0) else (prod_doc.get("kit_items") or [])
+
+        if is_kit and kit_items:
+            # Desmembra o kit nos seus SKUs componentes individuais, rateando o valor do kit
+            components = []
+            for ki in kit_items:
+                if not isinstance(ki, dict):
+                    continue
+                comp_pid = ki.get("product_id")
+                comp_prod = products_map.get(comp_pid or "") or {}
+                comp_qty = max(1, int(ki.get("quantity") or 1)) * qty
+                comp_sku = (ki.get("sku") or "").strip() or (comp_prod.get("sku") or "").strip() or comp_pid
+                comp_name = (ki.get("name") or "").strip() or (comp_prod.get("name") or "").strip() or "Item do Kit"
+                ref_unit = float(ki.get("price") or comp_prod.get("discount_price") or comp_prod.get("price") or 0)
+                components.append({
+                    "sku": comp_sku,
+                    "product_id": comp_pid,
+                    "name": comp_name,
+                    "quantity": comp_qty,
+                    "ref_line": max(0.0, ref_unit * comp_qty),
+                    "ncm": ki.get("ncm") or comp_prod.get("ncm") or it.get("ncm"),
+                    "cfop": ki.get("cfop") or comp_prod.get("cfop") or it.get("cfop"),
+                })
+
+            if components:
+                total_ref = sum(c["ref_line"] for c in components)
+                use_qty_weight = total_ref <= 0
+                total_weight = sum(c["quantity"] for c in components) if use_qty_weight else total_ref
+                allocated_kit = 0.0
+                for c_idx, comp in enumerate(components):
+                    if c_idx == len(components) - 1:
+                        comp_total = round(max(0.0, line_total - allocated_kit), 2)
+                    else:
+                        w = comp["quantity"] if use_qty_weight else comp["ref_line"]
+                        share = (w / total_weight) * line_total if total_weight > 0 else 0.0
+                        comp_total = round(max(0.0, share), 2)
+                        allocated_kit = round(allocated_kit + comp_total, 2)
+                    comp_unit = round(comp_total / comp["quantity"], 2) if comp["quantity"] > 0 else comp_total
+                    items.append({
+                        "sku": comp["sku"],
+                        "product_id": comp["product_id"],
+                        "name": comp["name"],
+                        "quantity": comp["quantity"],
+                        "unit_price": comp_unit,
+                        "total": comp_total,
+                        "discount": 0.0,
+                        "net_total": comp_total,
+                        "ncm": comp["ncm"],
+                        "cfop": comp["cfop"],
+                        "from_kit_product_id": it.get("product_id"),
+                        "from_kit_name": it.get("name") or it.get("product_name"),
+                    })
+                continue
+
         var_lbl = (it.get("variation_label") or "").strip()
         base_name = it.get("name") or it.get("product_name") or ""
         full_name = f"{base_name} ({var_lbl})" if var_lbl and var_lbl not in base_name else base_name
         items.append({
-            "sku": it.get("variation_sku") or it.get("sku") or it.get("product_id"),
+            "sku": it.get("variation_sku") or it.get("sku") or prod_doc.get("sku") or it.get("product_id"),
             "product_id": it.get("product_id"),
             "name": full_name,
             "variation_id": it.get("variation_id"),
@@ -552,8 +652,8 @@ def _build_outbound_payload(order: Dict[str, Any], user: Optional[Dict[str, Any]
             "total": line_total,
             "discount": 0.0,
             "net_total": line_total,
-            "ncm": it.get("ncm"),
-            "cfop": it.get("cfop"),
+            "ncm": it.get("ncm") or prod_doc.get("ncm"),
+            "cfop": it.get("cfop") or prod_doc.get("cfop"),
         })
 
     subtotal = round(float(order.get("subtotal") if order.get("subtotal") is not None else items_gross_sum), 2)
@@ -705,7 +805,8 @@ async def dispatch_paid_order(db, order: Dict[str, Any], force: bool = False) ->
             return existing
 
     user = await db.users.find_one({"user_id": order.get("user_id")}, {"_id": 0, "password_hash": 0}) if order.get("user_id") else None
-    payload = _build_outbound_payload(order, user)
+    pmap = await _load_opery_products_map(db, order)
+    payload = _build_outbound_payload(order, user, products_map=pmap)
 
     cfg = await load_config(db)
     outbound_url = cfg.get("outbound_url")
@@ -1003,7 +1104,8 @@ async def retry_failed_dispatches(db, limit: int = 20) -> Dict[str, Any]:
             fresh_order = await db.orders.find_one({"order_id": log["order_id"]}, {"_id": 0})
             if fresh_order:
                 u = await db.users.find_one({"user_id": fresh_order.get("user_id")}, {"_id": 0, "password_hash": 0}) if fresh_order.get("user_id") else None
-                payload = _build_outbound_payload(fresh_order, u)
+                pmap = await _load_opery_products_map(db, fresh_order)
+                payload = _build_outbound_payload(fresh_order, u, products_map=pmap)
         except Exception as e:
             logger.warning(f"opery.retry_failed_dispatches: fallback payload antigo para {log['order_id']}: {e}")
         result = await _do_dispatch(db, log["order_id"], outbound_url, outbound_token, payload)
