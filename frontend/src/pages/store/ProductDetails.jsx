@@ -11,6 +11,7 @@ import { useSiteSettings } from '../../hooks/useSiteSettings';
 import { canSeeProductPoints, formatPointsLabel } from '../../lib/pointsVisibility';
 import { computeInstallmentDisplay } from '../../lib/installments';
 import { evaluateFreeShipping } from '../../lib/freeShipping';
+import { trackViewItem } from '../../lib/analytics';
 import FreeShippingProgress from '../../components/store/FreeShippingProgress';
 import TrustBar from '../../components/store/TrustBar';
 import SEOHead from '../../components/SEOHead';
@@ -99,6 +100,10 @@ export default function ProductDetails() {
         const data = await api.get(`/api/products/${id}${query}`);
         setProduct(data.product);
         setRelated(data.related || []);
+        if (data.product) {
+          const eff = (typeof data.product.effective_price === 'number') ? data.product.effective_price : (data.product.discount_price || data.product.price);
+          trackViewItem(data.product, eff);
+        }
         const actVars = Array.isArray(data.product?.variations)
           ? data.product.variations.filter(v => v && v.active !== false && v.label)
           : [];

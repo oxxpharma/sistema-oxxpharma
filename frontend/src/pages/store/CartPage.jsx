@@ -194,7 +194,7 @@ export default function CartPage() {
             <div key={itemKey} className="bg-white rounded-xl border border-border p-4 flex gap-4" data-testid={`cart-item-${item.product_id}`}>
               <img src={item.image || 'https://images.unsplash.com/photo-1587854692152-cbe660dbde88?w=200'} alt={item.name} className="w-20 h-20 md:w-24 md:h-24 rounded-lg object-cover bg-bg-secondary" />
               <div className="flex-1 min-w-0">
-                <Link to={`/produto/${item.product_id}`} className="font-semibold text-sm text-txt-primary line-clamp-2 hover:text-brand-main">{item.name}</Link>
+                <Link to={`/produto/${item.slug || item.product_id}`} className="font-semibold text-sm text-txt-primary line-clamp-2 hover:text-brand-main">{item.name}</Link>
                 {item.variation_label && (
                   <div className="mt-1">
                     <span className="inline-block text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-md">

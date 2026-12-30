@@ -44,7 +44,7 @@ export default function ProductCard({ product }) {
 
   return (
     <Link
-      to={`/produto/${product.product_id}`}
+      to={`/produto/${product.slug || product.product_id}`}
       className="group bg-white rounded-xl border border-border hover:shadow-lg hover:border-brand-main/30 transition-all duration-200 flex flex-col overflow-hidden"
       data-testid={`product-card-${product.product_id}`}
     >

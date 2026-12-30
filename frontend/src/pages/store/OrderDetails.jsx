@@ -5,6 +5,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useSiteSettings } from '../../hooks/useSiteSettings';
 import { canSeeProductPoints, formatPointsLabel } from '../../lib/pointsVisibility';
 import { formatCurrency, formatDateTime } from '../../lib/utils';
+import { trackPurchase } from '../../lib/analytics';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import {
@@ -64,6 +65,12 @@ export default function OrderDetails() {
   useEffect(() => {
     load();
   }, [id]);
+
+  useEffect(() => {
+    if (order && (order.payment_status === 'paid' || order.order_status === 'paid')) {
+      trackPurchase(order);
+    }
+  }, [order]);
 
   // Polling automático enquanto o pagamento não estiver confirmado
   useEffect(() => {

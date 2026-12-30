@@ -832,7 +832,7 @@ export default function StoreHeader() {
                           return (
                             <Link
                               key={p.product_id}
-                              to={`/produto/${p.product_id}`}
+                              to={`/produto/${p.slug || p.product_id}`}
                               onClick={() => setSearchOpen(false)}
                               className="flex items-center gap-3 p-2 rounded-xl hover:bg-orange-50/50 border border-transparent hover:border-orange-100 transition group"
                             >

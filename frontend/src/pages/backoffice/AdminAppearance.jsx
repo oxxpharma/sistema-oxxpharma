@@ -3,7 +3,7 @@ import { api } from '../../lib/api';
 import { refreshSiteSettings } from '../../hooks/useSiteSettings';
 import { optimizeImageFile } from '../../lib/imageOptimizer';
 import { Button } from '../../components/ui/Button';
-import { Loader2, Save, Image as ImageIcon, Palette, Layout, Megaphone, Trash2, PlusCircle, Upload, BadgeCheck, Gift, Truck, Award, Plus, X, Store, AlertTriangle, ArrowUp, ArrowDown, RotateCcw, ExternalLink, Monitor, Smartphone, Share2, Check, Search, Sparkles } from 'lucide-react';
+import { Loader2, Save, Image as ImageIcon, Palette, Layout, Megaphone, Trash2, PlusCircle, Upload, BadgeCheck, Gift, Truck, Award, Plus, X, Store, AlertTriangle, ArrowUp, ArrowDown, RotateCcw, ExternalLink, Monitor, Smartphone, Share2, Check, Search, Sparkles, BarChart3 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ICON_LIBRARY, ICON_LABELS, ICON_KEYS, getIcon } from '../../lib/iconLibrary';
 
@@ -20,6 +20,7 @@ const TABS = [
   { key: 'free_shipping', label: 'Frete grátis', icon: Truck },
   { key: 'points', label: 'Pontos', icon: Award },
   { key: 'product_card', label: 'Card do produto', icon: BadgeCheck },
+  { key: 'analytics', label: 'Analytics & Pixels', icon: BarChart3 },
   { key: 'footer', label: 'Rodapé', icon: Layout },
 ];
 
@@ -1484,6 +1485,54 @@ export default function AdminAppearance() {
             </div>
             <div className="mt-4 pt-3 border-t border-border">
               <Field label="Palavra exibida ao lado do número (ex: pontos, pts, OXX$)" value={s.points_visibility_label} onChange={(v) => set('points_visibility_label', v)} placeholder="pontos" testId="pv-label" />
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'analytics' && (
+        <div className="space-y-4 max-w-3xl">
+          <Card title="Google Analytics 4, Google Tag Manager & Meta Pixel">
+            <p className="text-xs text-txt-secondary -mt-1 mb-3">
+              Configure os IDs de rastreamento para medir funil e conversões (<span className="font-mono">view_item</span>, <span className="font-mono">add_to_cart</span>, <span className="font-mono">begin_checkout</span> e <span className="font-mono">purchase</span> com deduplicação por pedido). Por segurança LGPD, nenhum dado pessoal (CPF, e-mail, telefone) é enviado às plataformas.
+            </p>
+            <div className="space-y-3">
+              <label className="flex items-center gap-2.5 text-sm font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(s.analytics_enabled)}
+                  onChange={(e) => set('analytics_enabled', e.target.checked)}
+                  className="w-4 h-4 accent-brand-main"
+                  data-testid="analytics-enabled-toggle"
+                />
+                Ativar disparo de tags e eventos na loja pública
+              </label>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <Field
+                  label="GA4 Measurement ID"
+                  value={s.ga4_measurement_id}
+                  onChange={(v) => set('ga4_measurement_id', v.trim())}
+                  placeholder="G-XXXXXXXXXX"
+                  testId="ga4-id-input"
+                  hint="Google Analytics 4"
+                />
+                <Field
+                  label="GTM Container ID"
+                  value={s.gtm_container_id}
+                  onChange={(v) => set('gtm_container_id', v.trim())}
+                  placeholder="GTM-XXXXXXX"
+                  testId="gtm-id-input"
+                  hint="Google Tag Manager (opcional)"
+                />
+                <Field
+                  label="Meta Pixel ID"
+                  value={s.meta_pixel_id}
+                  onChange={(v) => set('meta_pixel_id', v.trim())}
+                  placeholder="123456789012345"
+                  testId="meta-pixel-id-input"
+                  hint="Facebook / Instagram Ads"
+                />
+              </div>
             </div>
           </Card>
         </div>

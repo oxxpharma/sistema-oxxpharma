@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { api } from '../lib/api';
 import { useAuth, saveCustomerHint } from './AuthContext';
+import { trackAddToCart, trackRemoveFromCart } from '../lib/analytics';
 
 const CartContext = createContext(null);
 
@@ -117,6 +118,7 @@ export function CartProvider({ children }) {
         subtotal += total;
         items.push({
           product_id: product.product_id,
+          slug: product.slug || null,
           variation_id,
           variation_label,
           variation_sku,
@@ -301,6 +303,8 @@ export function CartProvider({ children }) {
       if (variation_id) body.variation_id = variation_id;
       const data = await api.post('/api/cart/items', body);
       setCart(data);
+      const added = (data?.items || []).find(i => matchItem(i, product_id, variation_id));
+      if (added) trackAddToCart(added, quantity);
       return data;
     }
     const guest = getGuestCart();
@@ -309,6 +313,7 @@ export function CartProvider({ children }) {
     else guest.push({ product_id, quantity, ...(variation_id ? { variation_id } : {}) });
     setGuestCart(guest);
     await refresh();
+    trackAddToCart({ product_id, name: 'Produto', price: 0 }, quantity);
     maybePromptGuestLead();
   };
 
@@ -333,6 +338,8 @@ export function CartProvider({ children }) {
   };
 
   const removeItem = async (product_id, variation_id = null) => {
+    const removedItem = (cart?.items || []).find(i => matchItem(i, product_id, variation_id));
+    if (removedItem) trackRemoveFromCart(removedItem);
     if (isAuthenticated) {
       const qs = variation_id ? `?variation_id=${encodeURIComponent(variation_id)}` : '';
       const data = await api.del(`/api/cart/items/${product_id}${qs}`);

@@ -14,6 +14,7 @@ import ShippingCalculator, { loadSelectedShipping, saveSelectedShipping } from '
 import FreeShippingProgress from '../../components/store/FreeShippingProgress';
 import { evaluateFreeShipping, evaluateFlatShippingPromo } from '../../lib/freeShipping';
 import { isCepEligibleForPickup, normalizeCepDigits } from '../../lib/pickupEligibility';
+import { trackBeginCheckout } from '../../lib/analytics';
 import PayrollAcceptanceModal from '../../components/convenio/PayrollAcceptanceModal';
 
 const emptyAddr = { label: 'Casa', street: '', number: '', complement: '', neighborhood: '', city: '', state: 'SP', zip_code: '', is_default: true };
@@ -161,6 +162,14 @@ export default function CheckoutPage() {
       navigate('/carrinho');
     }
   }, [loading, cart.items.length, navigate]);
+
+  const beginTrackedRef = React.useRef(false);
+  useEffect(() => {
+    if (!loading && cart.items.length > 0 && !beginTrackedRef.current) {
+      beginTrackedRef.current = true;
+      trackBeginCheckout(cart);
+    }
+  }, [loading, cart]);
 
   const addAddress = async (e) => {
     e.preventDefault();

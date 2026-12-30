@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { RefProvider } from './contexts/RefContext';
@@ -8,6 +8,7 @@ import TenantPreviewBanner from './components/admin/TenantPreviewBanner';
 import { CartProvider } from './contexts/CartContext';
 import BrandHead from './components/branding/BrandHead';
 import ImpersonationBanner from './components/ImpersonationBanner';
+import AnalyticsBootstrap from './components/analytics/AnalyticsBootstrap';
 
 // Layouts
 import StoreLayout from './layouts/StoreLayout';
@@ -33,6 +34,7 @@ import MyConsignmentCardPage from './pages/store/MyConsignmentCardPage';
 import SearchPage from './pages/store/SearchPage';
 import BlogHome from './pages/store/BlogHome';
 import BlogPostPage from './pages/store/BlogPostPage';
+import NotFoundPage from './pages/store/NotFoundPage';
 import CompleteEmployeeRegistration from './pages/public/CompleteEmployeeRegistration';
 
 // Auth
@@ -166,6 +168,7 @@ function AppRoutes() {
         <Route path="/categoria/:slug" element={<CategoryPage />} />
         <Route path="/subcategoria/:slug" element={<SubcategoryPage />} />
         <Route path="/produtos" element={<SearchPage />} />
+        <Route path="/produtos/:slug" element={<LegacyProductRedirect />} />
         <Route path="/buscar" element={<SearchPage />} />
         <Route path="/blog" element={<BlogHome />} />
         <Route path="/blog/categoria/:slug" element={<BlogHome />} />
@@ -184,6 +187,7 @@ function AppRoutes() {
         <Route path="/p/:slug" element={<CmsPageView />} />
         <Route path="/avaliar/:orderId" element={<CustomerReviewPage />} />
         <Route path="/avaliar" element={<CustomerReviewPage />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Route>
 
       {/* Nota de faturamento: standalone (sem header/footer) para impressão limpa */}
@@ -284,10 +288,15 @@ function AppRoutes() {
         <Route path="empresas/nova" element={<PropagandistaCompanyCreatePage />} />
       </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<NotFoundPage />} />
     </Routes>
     </React.Suspense>
   );
+}
+
+function LegacyProductRedirect() {
+  const { slug } = useParams();
+  return <Navigate to={`/produto/${slug}`} replace />;
 }
 
 export default function App() {
@@ -298,6 +307,7 @@ export default function App() {
           <RefProvider>
             <CartProvider>
               <BrandHead />
+              <AnalyticsBootstrap />
               <ImpersonationBanner />
               <TenantPreviewBanner />
               <AppRoutes />

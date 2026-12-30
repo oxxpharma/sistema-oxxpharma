@@ -1610,8 +1610,9 @@ async def public_sitemap_xml(request: Request):
     async for sc in db.subcategories.find({"active": True, "slug": {"$ne": None}}, {"_id": 0, "slug": 1, "updated_at": 1}):
         if sc.get("slug"):
             lines.append(_url(f"{origin}/subcategoria/{sc['slug']}", lastmod=sc.get("updated_at"), changefreq="weekly", priority="0.7"))
-    async for p in db.products.find({"active": True}, {"_id": 0, "product_id": 1, "updated_at": 1}).limit(5000):
-        lines.append(_url(f"{origin}/produto/{p['product_id']}", lastmod=p.get("updated_at"), changefreq="weekly", priority="0.6"))
+    async for p in db.products.find({"active": True}, {"_id": 0, "product_id": 1, "slug": 1, "updated_at": 1}).limit(5000):
+        prod_path = p.get("slug") or p["product_id"]
+        lines.append(_url(f"{origin}/produto/{prod_path}", lastmod=p.get("updated_at"), changefreq="weekly", priority="0.6"))
     # Blog & Artigos publicados (SEO Google)
     lines.append(_url(f"{origin}/blog", changefreq="daily", priority="0.9"))
     async for bc in db.blog_categories.find({"slug": {"$ne": None}}, {"_id": 0, "slug": 1, "updated_at": 1}):
@@ -2566,6 +2567,7 @@ async def get_cart(request: Request, user: dict = Depends(get_current_user)):
                 "variation_label": vinfo["variation_label"],
                 "variation_sku": vinfo["sku"] if vid else None,
                 "item_key": f"{prod['product_id']}::{vid}" if vid else prod["product_id"],
+                "slug": prod.get("slug"),
                 "name": prod["name"],
                 "price": combo["unit_from_combo"] if combo["applied"] else price,
                 "original_price": original,
@@ -11102,6 +11104,11 @@ DEFAULT_SITE_SETTINGS = {
     },
     # ============ Busca Inteligente & Sinônimos (Estilo SmartHint) ============
     "search_synonyms": {},
+    # ============ Analytics & Pixels (GA4 / GTM / Meta Pixel) ============
+    "analytics_enabled": False,
+    "ga4_measurement_id": "",
+    "gtm_container_id": "",
+    "meta_pixel_id": "",
 }
 
 
